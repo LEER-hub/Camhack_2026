@@ -53,3 +53,8 @@ For each handoff, provide the focused test command/result, `npm run check` resul
 The local integration gate passes: six tests across keyboard input, physics-event timing and the actual feature composition factory; strict typecheck; module boundaries; and the Vite production build. A clean `npm ci --offline --no-audit --no-fund` also passed using the populated npm cache. The dev server returned HTTP 200. A subsequent production preview started on port 4173 and served the page, application JavaScript, Phaser JavaScript and CSS with HTTP 200.
 
 Interactive browser verification remains pending: the computer-use browser access host was unavailable, and the native Safari fallback timed out. HTTP checks verify server startup and bundle availability, not execution of the game in a browser. Movement, collision, resize and lifecycle behavior therefore still need the browser smoke checklist above. CI is configured but has not been observed running remotely.
+
+
+## First-level implementation verification
+
+`npm run check` passes 25 tests, strict typechecking, module boundaries and the production build. Tests cover recording, playback rates/endpoints, puzzle geometry/completion and two-take capture → timeline seek → overlap platform → reset. Chrome rendered the first room and timeline, including a saved take and scrubbed cursor. Native input automation timed out during keyboard testing; a full victory playthrough, resize and lifecycle smoke checks remain pending. No new dependencies were added.

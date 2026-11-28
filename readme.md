@@ -2,7 +2,7 @@
 
 Phaser 3, TypeScript and Vite foundation for our Camhack 2026 game. Players will record physical movements, reverse them, change playback speed and overlay recordings to create abilities.
 
-This initial scaffold contains a runnable platforming sandbox with generated placeholder graphics, shared module interfaces, independent feature directories and integration checks. Recording, reverse/speed playback and overlay abilities are planned, clearly marked extensions.
+The first room now includes movement recording, two ghost tracks, reverse/speed controls, timeline scrubbing and overlap-generated platforms leading to a gated exit. Generated visuals and integration checks keep the implementation small.
 
 ## Run locally
 

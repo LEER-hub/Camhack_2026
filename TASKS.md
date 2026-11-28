@@ -1,5 +1,21 @@
 # Development tasks
 
+## Current first-level milestone
+
+Implemented and integrated in the shared checkout; older worktrees are idle baseline copies. This wave supersedes the role assignments below.
+
+| Workstream | Exclusive implementation paths | Result |
+| --- | --- | --- |
+| Physics/motion | `src/features/{player,input,recording,playback}/**` | Recording and playback ready; existing movement reused; 13 focused recording/playback tests |
+| Timeline/UI | `src/features/timeline/**`, `src/main.ts`, `src/style.css`, `index.html` | Two takes, record/play/pause, reverse, speed, scrubbing, clear and restart |
+| Level/puzzle | `src/features/level/**` | First room, reachable echo step, high exit requiring prior echo-platform landing; three tests |
+| Graphics/effects | `src/features/graphics/**` | Ghost silhouettes, trails, overlap glow and victory effects |
+| Coordinator | Contracts, game composition, overlay/abilities and integration tests | Fixed-step wiring, generated-platform reconciliation, completion/reset; 25 total tests passing |
+
+Remaining verification: complete a full keyboard playthrough to the exit, verify focus/restart lifecycle in-browser and tune recording usability. Browser rendering and timeline state were observed in Chrome; full victory playthrough is not yet verified.
+
+## Original scaffold task breakdown
+
 The product baseline is [GAME_DESIGN.md](GAME_DESIGN.md); shared interfaces remain authoritative for exact data and timing semantics.
 
 The foundation provides the runnable sandbox, shared contracts, explicit planned feature slots, and verification commands. The tasks below are the next development wave; the complete game is intentionally unfinished.

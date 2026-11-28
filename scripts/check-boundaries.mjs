@@ -4,7 +4,7 @@ import { fileURLToPath } from 'node:url';
 import ts from 'typescript';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
-const adapterFeatures = new Set(['input', 'player', 'level']);
+const adapterFeatures = new Set(['input', 'player', 'level', 'timeline', 'graphics']);
 const errors = [];
 
 async function walk(directory) {

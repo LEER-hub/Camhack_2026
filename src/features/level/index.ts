@@ -1,17 +1,9 @@
 import Phaser from 'phaser';
 import type { LevelDefinition } from '../../contracts/index';
+import { firstPuzzle } from './puzzle';
 
-export const sandboxLevel: LevelDefinition = {
-  id: 'movement-lab',
-  size: { width: 960, height: 540 },
-  spawn: { x: 110, y: 470 },
-  platforms: [
-    { id: 'floor', position: { x: 0, y: 508 }, size: { width: 960, height: 32 } },
-    { id: 'step-one', position: { x: 248, y: 416 }, size: { width: 170, height: 18 } },
-    { id: 'step-two', position: { x: 502, y: 340 }, size: { width: 146, height: 18 } },
-    { id: 'step-three', position: { x: 736, y: 258 }, size: { width: 140, height: 18 } },
-  ],
-};
+export { firstPuzzle, evaluatePuzzle } from './puzzle';
+export const sandboxLevel: LevelDefinition = firstPuzzle.level;
 
 export interface PhaserLevel {
   readonly platforms: Phaser.Physics.Arcade.StaticGroup;

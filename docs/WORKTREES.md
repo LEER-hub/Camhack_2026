@@ -1,5 +1,7 @@
 # Parallel worktree assignments
 
+Current implementation uses four role-based agents in one checkout with exclusive file ownership listed in AGENTS.md. The registered worktrees below remain idle architecture baselines; do not implement there concurrently or assume they include the current uncommitted first-level work.
+
 Four feature roles are assigned for the next development wave. Implementation has not started. The intended layout below branches every feature from the committed `main` scaffold. The integrator creates the worktrees and verifies their paths, branches, baseline commit and clean status before reporting readiness; this assignment table alone is not proof of creation.
 
 | Role / task | Worktree from repository root | Branch | Exclusive files | Dependencies | Dev port |

@@ -1,5 +1,5 @@
 import Phaser from 'phaser';
-import { SIMULATION_HZ, type FeatureId } from '../contracts/index';
+import { SIMULATION_HZ, type TimelineCommand, type FeatureId } from '../contracts/index';
 import { createFeatureSlots } from './createFeatureSlots';
 import { RESET_SANDBOX, SandboxScene, type SandboxTelemetry } from './SandboxScene';
 
@@ -13,6 +13,7 @@ export interface GameHandle {
   readonly instance: Phaser.Game;
   readonly features: readonly FeatureSummary[];
   reset(): void;
+  command(command: TimelineCommand): void;
   destroy(): void;
 }
 
@@ -23,6 +24,7 @@ export function createGame(parent: HTMLElement, onStep?: (telemetry: SandboxTele
     status: feature.status,
     detail: feature.status === 'planned' ? feature.reason : 'Service available for integration.',
   }));
+  const scene = new SandboxScene(onStep);
   const instance = new Phaser.Game({
     type: Phaser.AUTO,
     parent,
@@ -36,13 +38,14 @@ export function createGame(parent: HTMLElement, onStep?: (telemetry: SandboxTele
       default: 'arcade',
       arcade: { gravity: { x: 0, y: 1000 }, fixedStep: true, fps: SIMULATION_HZ, debug: false },
     },
-    scene: [new SandboxScene(onStep)],
+    scene: [scene],
     banner: false,
   });
   let destroyed = false;
   return {
     instance,
     features,
+    command(command): void { if(!destroyed) scene.command(command); },
     reset(): void {
       if (!destroyed) instance.events.emit(RESET_SANDBOX);
     },

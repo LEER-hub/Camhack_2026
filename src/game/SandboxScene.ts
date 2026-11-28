@@ -1,19 +1,30 @@
 import Phaser from 'phaser';
-import type { InputController, PlayerSnapshot } from '../contracts/index';
+import type { InputController, PlayerSnapshot, TimelineCommand, TimelineState } from '../contracts/index';
 import { SimulationClock } from '../core/simulationClock';
 import { createKeyboardInput } from '../features/input/index';
-import { createLevel, sandboxLevel, type PhaserLevel } from '../features/level/index';
+import { createLevel, sandboxLevel, firstPuzzle, evaluatePuzzle, type PhaserLevel } from '../features/level/index';
 import { createPlayer, type PhaserPlayer } from '../features/player/index';
+
+import { createGraphics } from '../features/graphics/index';
+import { MovementSession } from './MovementSession';
 
 export const RESET_SANDBOX = 'sandbox:reset';
 
 export interface SandboxTelemetry {
   readonly tick: number;
   readonly player: PlayerSnapshot;
+  readonly timeline: TimelineState;
 }
 
 export class SandboxScene extends Phaser.Scene {
   private readonly clock = new SimulationClock();
+  private readonly session = new MovementSession();
+  private visuals?: ReturnType<typeof createGraphics>;
+  private echoGroup?: Phaser.Physics.Arcade.StaticGroup;
+  private echoCollider?: Phaser.Physics.Arcade.Collider;
+  private readonly echoPlatforms = new Map<string, Phaser.GameObjects.Rectangle>();
+  private usedEcho = false;
+  private won = false;
   private keyboard?: InputController;
   private player?: PhaserPlayer;
   private level?: PhaserLevel;
@@ -27,12 +38,18 @@ export class SandboxScene extends Phaser.Scene {
 
   create(): void {
     this.clock.reset();
+    this.session.reset(); this.usedEcho=false; this.won=false;
     this.drawBackdrop();
     this.physics.world.setBounds(0, 0, sandboxLevel.size.width, sandboxLevel.size.height);
     this.level = createLevel(this, sandboxLevel);
     this.player = createPlayer(this, sandboxLevel.spawn);
     this.collider = this.physics.add.collider(this.player.sprite, this.level.platforms);
     this.keyboard = createKeyboardInput();
+    this.visuals = createGraphics(this);
+    this.echoGroup = this.physics.add.staticGroup();
+    this.echoCollider = this.physics.add.collider(this.player.sprite, this.echoGroup, (_player, platform) => {
+      if (platform instanceof Phaser.GameObjects.Rectangle && this.player && this.player.snapshot().position.y + 19 <= platform.y - platform.height/2 + 6) this.usedEcho = true;
+    });
     this.world = this.physics.world;
     this.lifecycleGame = this.game;
 
@@ -55,11 +72,18 @@ export class SandboxScene extends Phaser.Scene {
       this.resetSandbox();
       return;
     }
-    this.player.setInput(input);
+    this.player.setInput(this.won ? {moveX:0,jumpPressed:false,resetPressed:false} : input);
   };
 
   private readonly afterPhysicsStep = (): void => {
     this.clock.advance();
+    if (this.player) {
+      const snapshot=this.player.snapshot();
+      if (!this.won) this.session.step(snapshot);
+      this.reconcileEffects();
+      this.won = this.won || evaluatePuzzle(snapshot,this.usedEcho)==='won';
+      this.visuals?.update(snapshot,this.session.samples,this.session.signals,this.won);
+    }
     this.publishState();
   };
 
@@ -71,49 +95,55 @@ export class SandboxScene extends Phaser.Scene {
   private readonly resetSandbox = (): void => {
     this.clearInput();
     this.clock.reset();
+    this.session.reset(); this.usedEcho=false; this.won=false; this.reconcileEffects();
+    this.visuals?.destroy(); this.visuals=createGraphics(this);
     this.player?.reset(sandboxLevel.spawn);
     this.publishState();
   };
 
   private publishState(): void {
     if (!this.player) return;
-    const telemetry = { tick: this.clock.current().tick, player: this.player.snapshot() };
+    const telemetry = { tick: this.clock.current().tick, player: this.player.snapshot(), timeline: this.session.state(this.won) };
     this.onStep?.(telemetry);
   }
 
+  command(command: TimelineCommand): void {
+    if (!this.player || this.won) return;
+    const origin=this.session.command(command,this.player.snapshot());
+    if(origin) { this.clearInput(); this.player.reset(origin); }
+    this.reconcileEffects();
+    this.visuals?.update(this.player.snapshot(),this.session.samples,this.session.signals,this.won);
+    this.publishState();
+  }
+
+  private reconcileEffects(): void {
+    if(!this.echoGroup) return;
+    const active=new Set<string>();
+    for(const effect of this.session.effects) {
+      if(effect.kind!=='platform') continue;
+      active.add(effect.id);
+      let rectangle=this.echoPlatforms.get(effect.id);
+      if(!rectangle) {
+        rectangle=this.add.rectangle(0,0,effect.size.width,effect.size.height,0xffd477).setStrokeStyle(2,0xfff0bd).setDepth(4);
+        this.echoGroup.add(rectangle); this.echoPlatforms.set(effect.id,rectangle);
+      }
+      rectangle.setPosition(effect.position.x+effect.size.width/2,effect.position.y+effect.size.height/2);
+      if(rectangle.body instanceof Phaser.Physics.Arcade.StaticBody) rectangle.body.updateFromGameObject();
+    }
+    for(const [id,rectangle] of this.echoPlatforms) if(!active.has(id)) { rectangle.destroy(); this.echoPlatforms.delete(id); }
+  }
+
   private drawBackdrop(): void {
-    const graphic = this.add.graphics();
-    graphic.lineStyle(1, 0x577795, 0.10);
-    for (let x = 0; x <= 960; x += 40) graphic.lineBetween(x, 0, x, 540);
-    for (let y = 0; y <= 540; y += 40) graphic.lineBetween(0, y, 960, y);
-    graphic.lineStyle(1, 0x6f90b1, 0.16);
-    graphic.strokeRect(32, 32, 896, 476);
-
-    this.add.text(48, 46, 'MOVEMENT SANDBOX', {
-      fontFamily: 'monospace', fontSize: '15px', color: '#a2b9cc', letterSpacing: 2,
-    });
-    this.add.text(48, 72, 'One player. A few platforms. Room for echoes.', {
-      fontFamily: 'monospace', fontSize: '13px', color: '#718ba3',
-    });
-
-    graphic.lineStyle(2, 0xa5a1f5, 0.45);
-    graphic.strokeRoundedRect(786, 186, 40, 72, 16);
-    graphic.lineStyle(1, 0xa5a1f5, 0.18);
-    graphic.strokeRoundedRect(778, 178, 56, 80, 20);
-    this.add.text(807, 151, 'PUZZLE SPACE', {
-      fontFamily: 'monospace', fontSize: '11px', color: '#9696c6', letterSpacing: 1,
-    }).setOrigin(0.5);
-    this.add.text(807, 167, 'placeholder', {
-      fontFamily: 'monospace', fontSize: '11px', color: '#69748e',
-    }).setOrigin(0.5);
-
-    this.add.text(76, 504, 'SPAWN', {
-      fontFamily: 'monospace', fontSize: '10px', color: '#b2e6d1', letterSpacing: 2,
-      backgroundColor: '#172839', padding: { x: 6, y: 3 },
-    }).setOrigin(0, 1);
-    this.add.text(936, 525, 'PLACEHOLDER GEOMETRY / NO PUZZLE RULES YET', {
-      fontFamily: 'monospace', fontSize: '10px', color: '#9bb0c7', letterSpacing: 1,
-    }).setOrigin(1, 0.5).setDepth(10);
+    const graphic=this.add.graphics();
+    graphic.lineStyle(1,0x577795,0.12);
+    for(let x=0;x<=960;x+=40) graphic.lineBetween(x,0,x,540);
+    for(let y=0;y<=540;y+=40) graphic.lineBetween(0,y,960,y);
+    this.add.text(38,32,'01 / THE FIRST ECHO',{fontFamily:'monospace',fontSize:'20px',color:'#c4e9e0'});
+    this.add.text(38,65,'Record two matching jumps. Freeze their overlap. Climb your echo.',{fontFamily:'monospace',fontSize:'14px',color:'#a0b5ca'});
+    const exit=firstPuzzle.exit;
+    this.add.rectangle(exit.x+exit.width/2,exit.y+exit.height/2,exit.width,exit.height,0x245943,0.6).setStrokeStyle(2,0x8bf4cb);
+    this.add.text(exit.x+exit.width/2,exit.y-24,'EXIT',{fontFamily:'monospace',fontSize:'16px',color:'#8bf4cb'}).setOrigin(0.5);
+    this.add.text(255,441,'RECORDING PERCH',{fontFamily:'monospace',fontSize:'14px',color:'#95b6ca'});
   }
 
   private shutdown(): void {
@@ -128,6 +158,11 @@ export class SandboxScene extends Phaser.Scene {
     this.lifecycleGame?.events.off(Phaser.Core.Events.BLUR, this.clearInput);
     this.lifecycleGame?.events.off(RESET_SANDBOX, this.resetSandbox);
     this.keyboard?.destroy();
+    this.visuals?.destroy(); this.visuals=undefined;
+    this.session.reset();
+    if(this.echoCollider?.world) this.echoCollider.destroy();
+    this.echoCollider=undefined;
+    this.echoGroup?.destroy(true,true); this.echoGroup=undefined; this.echoPlatforms.clear();
     if (this.collider?.world) this.collider.destroy();
     this.player?.destroy();
     this.level?.destroy();

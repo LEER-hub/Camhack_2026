@@ -175,6 +175,24 @@ export interface AbilityService {
 
 export type FeatureId = 'recording' | 'playback' | 'overlay' | 'abilities';
 
+export type TimelineCommand =
+  | { readonly type: 'record' | 'play' | 'clear' }
+  | { readonly type: 'direction'; readonly direction: 'forward' | 'reverse' }
+  | { readonly type: 'speed'; readonly speed: number }
+  | { readonly type: 'seek'; readonly tick: number };
+
+export interface TimelineState {
+  readonly recording: boolean;
+  readonly clipCount: number;
+  readonly durationTicks: number;
+  readonly cursorTick: number;
+  readonly playing: boolean;
+  readonly direction: 'forward' | 'reverse';
+  readonly speed: number;
+  readonly message: string;
+  readonly won: boolean;
+}
+
 /** Planned features have no callable service, so a placeholder cannot silently succeed. */
 export type FeatureSlot<T> =
   | { readonly id: FeatureId; readonly status: 'planned'; readonly reason: string }

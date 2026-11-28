@@ -57,3 +57,32 @@ Run `npm run check:boundaries` after changing imports. Do not bypass the checker
 Use strict TypeScript, explicit units, small functions, and type-only imports where appropriate. Avoid `any`, unchecked casts and global mutable singletons. Keep new dependencies and abstractions proportional to the task. Preserve the public contracts unless the integrator has coordinated a change.
 
 Before handing off, run the applicable focused tests and `npm run check`. Report changed files, behavior, test results, limitations, and any required composition-root edit. A feature is ready for integration when its public factory satisfies the shared interface and its tests pass without importing another feature implementation.
+
+## Token efficiency
+
+- Read only files relevant to the assigned task.
+- Reuse existing code and interfaces rather than rewriting them.
+- Make minimal, targeted changes.
+- Keep responses, documentation and inter-agent communication concise.
+- Do not output code already written to files.
+- Do not repeatedly inspect unchanged files.
+- Avoid unnecessary dependencies, abstractions and refactoring.
+- Run targeted tests during development and full tests during integration.
+- Delegate only genuinely independent tasks.
+- Avoid redundant reviews and duplicated work across agents.
+- Report only completed work, test results, blockers and necessary decisions.
+- Prioritise functional gameplay over exhaustive planning.
+
+## Active first-level implementation ownership
+
+This wave supersedes the earlier four feature-role assignments. All work uses exclusive paths in the shared checkout; existing worktrees remain idle until integration.
+
+| Role | Exclusive files |
+| --- | --- |
+| Physics and motion recording | `src/features/player/**`, `src/features/input/**`, `src/features/recording/**`, `src/features/playback/**` |
+| Timeline editor and UI | `src/features/timeline/**`, `src/main.ts`, `src/style.css`, `index.html` |
+| Level and puzzle design | `src/features/level/**` |
+| Graphics, animation and effects | `src/features/graphics/**` |
+| Coordinator | Contracts, core, game composition, overlay/abilities, configuration, integration tests and documentation |
+
+Workers run focused tests and report proposed wiring; the coordinator runs the full integration gate. Do not implement in the older worktrees concurrently with this wave.

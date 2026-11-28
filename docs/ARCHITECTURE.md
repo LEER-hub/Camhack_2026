@@ -1,6 +1,6 @@
 # Architecture
 
-This scaffold establishes module seams for a movement-recording puzzle platformer. The sandbox includes Phaser startup, placeholder graphics, player movement and reset. Recording, reverse/speed playback and overlay abilities remain planned extensions.
+This scaffold establishes module seams for a movement-recording puzzle platformer. The sandbox includes Phaser startup, placeholder graphics, player movement and reset. Recording, reverse/speed playback, overlap platforms and a first-room exit are now integrated.
 
 ## Layers and ownership
 
@@ -11,10 +11,10 @@ src/core/                    Engine-independent simulation timing
        ↑
 src/features/
   input/  player/  level/    Runnable sandbox adapters
-  recording/                Planned recording service
-  playback/                 Planned trajectory playback service
-  overlay/                  Planned neutral overlap evaluation
-  abilities/                Planned signal-to-effect rules
+  recording/                Recording service
+  playback/                 Trajectory playback service
+  overlay/                  Neutral overlap evaluation
+  abilities/                Signal-to-effect rules
        ↑
 src/game/                    Phaser composition, rendering and lifecycle
 src/main.ts                  Browser entry point
@@ -80,7 +80,7 @@ input port → player adapter → fixed Arcade world step → player snapshot
                                          scene applies agreed result
 ```
 
-The initial build uses only input/player/level and simulation timing. Planned feature factories provide stable integration seams; their presence does not mean mechanics are implemented. The composition root owns future recording/playback controls, collision policy for ghosts, and application of ability results. Feature agents can develop pure services with fixture data in parallel.
+The current build wires all four ready mechanic factories through MovementSession and SandboxScene. The composition root owns future recording/playback controls, collision policy for ghosts, and application of ability results. Feature agents can develop pure services with fixture data in parallel.
 
 ## Lifecycle and future decisions
 
@@ -90,7 +90,7 @@ Scene startup creates services and subscriptions. Shutdown destroys owned physic
 
 To let the overlay and ability agents work independently, the shared signal contract has one agreed initial policy. Exclude finished playback samples, reject duplicate track IDs with `RangeError`, and connect player centers whose Euclidean distance is at most 32 pixels. Each connected component with at least two distinct tracks produces one signal. Sort member IDs using JavaScript string comparison, use their arithmetic mean center as the signal position, and set intensity to the integer member count. The stable signal ID is `'overlay:' + ids.map(encodeURIComponent).join('+')`; sort outputs by ID.
 
-The initial ability rule maps each signal with intensity at least two to a 96×12 platform. Its top-left position is `{ x: signal.position.x - 48, y: signal.position.y }` and its ID is `'platform:' + signal.id`. Return effects sorted by ID. Repeated resolution returns the same values; the composition root will reconcile platform bodies by ID rather than create another platform every frame. Neither service is implemented in this scaffold.
+The initial ability rule maps each signal with intensity at least two to a 96×12 platform. Its top-left position is `{ x: signal.position.x - 48, y: signal.position.y }` and its ID is `'platform:' + signal.id`. Return effects sorted by ID. Repeated resolution returns the same values; the composition root will reconcile platform bodies by ID rather than create another platform every frame. Both services are implemented; the scene reconciles generated static platforms by stable ID.
 
 A common fixture for both agents is two unfinished tracks, `left` at `(100, 100)` and `right` at `(116, 100)`. The expected signal is `{ id: 'overlay:left+right', sourceTrackIds: ['left', 'right'], position: { x: 108, y: 100 }, intensity: 2 }`. The expected ability is a platform with ID `platform:overlay:left+right`, top-left `(60, 100)`, width 96 and height 12. Each agent can author this fixture locally without importing the other implementation.
 

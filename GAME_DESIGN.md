@@ -2,9 +2,9 @@
 
 ## Concept and scope
 
-A desktop keyboard 2D puzzle platformer where the player records physical movement, replays it forward or backward, changes its speed, and layers recordings to create abilities. Phaser 3, TypeScript and Vite provide the browser runtime. This milestone is an architectural skeleton, not a complete game.
+A desktop keyboard 2D puzzle platformer where the player records physical movement, replays it forward or backward, changes its speed, and layers recordings to create abilities. Phaser 3, TypeScript and Vite provide the browser runtime. The current milestone implements one playable puzzle room; additional levels remain out of scope.
 
-Implemented: one placeholder room, player movement/jumping, platforms, world bounds, reset, generated graphics, and explicit planned-feature labels. Recording, ghost playback, overlays, ability effects and puzzle completion are not implemented.
+Implemented: first room, player movement/jumping, two recorded takes, forward/reverse playback, speed changes, timeline scrubbing, ghost overlays, generated platforms, gated exit, restart and visual effects. The complete keyboard route to victory still needs manual playthrough verification.
 
 ## Intended player loop
 
@@ -14,7 +14,7 @@ Implemented: one placeholder room, player movement/jumping, platforms, world bou
 4. Align multiple ghosts so their paths overlap.
 5. Use the resulting ability to traverse the room and reach its future exit.
 
-The first integrated puzzle should demonstrate one traversal made possible by a temporary platform created where two ghosts meet. Exit behavior and a complete puzzle layout are later integration work, not existing sandbox functionality.
+The first integrated puzzle should demonstrate one traversal made possible by a temporary platform created where two ghosts meet. The first room now has a high exit ledge that requires prior landing on an echo platform.
 
 ## Current controls and presentation
 
@@ -24,7 +24,7 @@ The first integrated puzzle should demonstrate one traversal made possible by a 
 | Jump | Space, W or up arrow |
 | Reset sandbox | R or Reset button |
 
-Recording/playback controls will be added through a coordinated input-contract change. No working recording controls are implied by planned status labels. Use simple generated shapes, distinct player/ghost colors and readable feature status; no external assets are required. Touch controls, audio and final art are outside the initial milestone.
+The timeline exposes Record/Stop, Play/Pause, Reverse, 0.5×/1×/2× speed, scrubbing and Clear takes through the shared TimelineCommand contract. Use simple generated shapes, distinct player/ghost colors and readable feature status; no external assets are required. Touch controls, audio and final art are outside the initial milestone.
 
 ## Recording and playback rules
 
@@ -36,15 +36,15 @@ Ghosts sample recorded trajectories rather than resimulate keyboard input or rev
 
 Only unfinished ghost samples contribute. Centers within 32 pixels form connections; a connected component of at least two distinct tracks produces an overlap signal. Signals use sorted track IDs, stable encoded IDs, mean center positions and intensity equal to the member count. Duplicate track IDs are invalid.
 
-Each signal with intensity at least two produces a 96×12 platform centered horizontally at the signal position, with its top edge at the signal Y coordinate. Stable IDs let the scene reconcile bodies instead of creating another platform every frame. Effect calculation stays separate from physics mutation. This rule is specified for independent implementation; neither service exists yet.
+Each signal with intensity at least two produces a 96×12 platform centered horizontally at the signal position, with its top edge at the signal Y coordinate. Stable IDs let the scene reconcile bodies instead of creating another platform every frame. Effect calculation stays separate from physics mutation. This rule is implemented in independent pure services and wired into the first room.
 
 Shared example: unfinished tracks `left(100,100)` and `right(116,100)` yield signal `overlay:left+right` at `(108,100)`, intensity 2, then platform `platform:overlay:left+right` at top-left `(60,100)`. The precise value contracts are authoritative if implementation details need clarification.
 
 ## Reset, feedback and future decisions
 
-The current reset restores the player and simulation tick. Integrated mechanics must also clear takes, ghost tracks, signals and generated effects on room restart. Focus loss clears transient input. Planned features must remain visibly unavailable until their services and controls are integrated and tested.
+Room restart restores the player and simulation tick and clears takes, ghost tracks, signals and generated effects. Focus loss clears transient input. Planned features must remain visibly unavailable until their services and controls are integrated and tested.
 
-Recording capacity, number of simultaneous ghosts, ghost collision policy, generated-platform lifetime, persistence, hazards and exit conditions require later design decisions. Do not invent these in a feature branch or extend shared interfaces without integrator coordination. The initial impulse effect type is reserved vocabulary; the first ability task implements the platform rule above.
+Current limits are two saved takes and 600 physics steps per take. Ghosts are visual trajectories; only generated overlap platforms collide. Platforms persist while a qualifying overlap exists, including paused playback, and disappear when it ends. Persistence and hazards remain future decisions. Do not invent these in a feature branch or extend shared interfaces without integrator coordination. The initial impulse effect type is reserved vocabulary; the first ability task implements the platform rule above.
 
 ## Development acceptance
 
