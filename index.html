@@ -89,6 +89,7 @@ const MAX_FRAMES = Math.round(CONFIG.TAPE_SECONDS / CONFIG.DT);
 
 /* ============================== 2. LEVELS ==============================
    Legend:   #  rock      .  air      P  player start      F  flag (goal)
+             ^  spikes (touch them and the level restarts)
    Every row must be the same length. One character is one tile.          */
 const LEVELS = [
   {
@@ -135,6 +136,88 @@ const LEVELS = [
         return 'Walk to the far wall, then press Q to play your fall backwards.';
       }
       return 'Tape saved. Q plays it backwards, E plays it forwards. The dotted lines show where you would go.';
+    },
+  },
+  {
+    // Built from Sachin's Tiled map (map1.tmx, Collision and Kill layers), one Tiled tile = one tile here.
+    // Two columns of rock are added on the right so the level fills the screen.
+    name: 'The Long Drop',
+    padBottom: 44,     // lets the camera sit low enough to show the spikes above the key legend
+    map: [
+      '..........##..................##',
+      '..........##..................##',
+      '.P........##..................##',
+      '###.......##...............F..##',
+      '###.......#...............######',
+      '####......#...................##',
+      '####......#...................##',
+      '####............#######.......##',
+      '####..........................##',
+      '####..........................##',
+      '####..........................##',
+      '####..........................##',
+      '#####.........................##',
+      '#####.........................##',
+      '#####.........................##',
+      '###########...................##',
+      '###########...................##',
+      '###########...................##',
+      '###########...................##',
+      '###########^^^^^^^^^^^^^^^^^^^##',
+    ],
+    hint(g) {
+      const T = CONFIG.TILE, p = g.player, half = p.w / 2, tape = g.tape;
+      const feet = p.y + p.h, mid = p.x + half;
+      const straight = !!tape && Math.abs(tape.pts[tape.pts.length - 1][0]) < 20;
+      // Lift = the recorded rise plus the coast from the speed the recording started with.
+      const f0 = tape && tape.frames[0];
+      const carry = f0 && f0.air && f0.dy > 0 ? Math.pow(Math.min(f0.dy / CONFIG.DT, CONFIG.MAX_FALL), 2) / (2 * CONFIG.GRAVITY) : 0;
+      const lift = tape ? tape.rise + carry : 0;
+      const tall = lift >= 9.5 * T;                          // enough for floor to slab, with room to lean
+      const at = (row) => p.grounded && Math.abs(feet - row * T) < 1;
+      const onTop = at(3) && mid < 3 * T + half;
+      const onFloor = at(15) && p.x < 11 * T;
+      const onSlab = at(7) && mid > 16 * T - half && mid < 23 * T + half;
+      const onBridge = at(4) && mid > 26 * T - half;
+      const RECORD = 'Press R, then run off the edge holding D. Record the whole drop.';
+      if (g.won) return '';
+      if (g.rec) { g.flags.air = ''; return g.rec.frames.length ? 'Recording. It stops when you land, or press R.' : 'Armed. Recording starts when you move.'; }
+      if (g.echo) {
+        g.flags.air = '';
+        if (g.echo.kind !== 'reverse' || !tall) return 'A / D to lean  ·  Q or E to cancel';
+        if (!straight) {
+          if (g.echo.endX < 5 * T + 4) return 'Too far left. Let it finish, then step right and try again.';
+          g.flags.air = 'Press R now and fall straight down. Hands off.';
+          return 'At the top, press R and fall straight down. Hands off.';
+        }
+        if (mid > 14 * T) return 'A / D to lean  ·  Q or E to cancel';
+        g.flags.air = 'Keep holding D until you land.';
+        return g.flags.air;
+      }
+      if (!p.grounded) return g.flags.air || '';
+      g.flags.air = '';
+      if (onBridge) return 'Grab the flag.';
+      if (feet < T && mid > 26 * T) return 'Drop down to the flag.';
+      if (onSlab) {
+        if (!tape) return 'No tape. Press T to restart.';
+        if (lift < 3.5 * T) return 'That tape will not reach the bridge. Press T to restart.';
+        return mid < 21.5 * T ? 'Walk to the right-hand end.' : 'Press Q and hold D for the bridge.';
+      }
+      if (onTop) {
+        if (!tape || !tall) return RECORD;
+        return straight ? 'Tape kept. Walk down to the floor and launch again.' : 'Tape kept. Drop to the floor, step right, then press Q.';
+      }
+      if (!tape) return 'No tape down here. Press T, then press R before you drop.';
+      if (!tall) return 'That tape is too short. Press T and record the whole drop in one go.';
+      if (onFloor) {
+        if (!straight) {
+          const pv = previewEcho(g, 'reverse');
+          if (pv && pv.end.x < 5 * T + 12) return 'This tape drags you back left. Take a few steps right first.';
+          return 'Press Q, hands off. At the top, press R and fall straight down.';
+        }
+        return mid < 10.4 * T ? 'A straight tape. Walk right, to the very edge by the spikes.' : 'Press Q and D together. Hold D until you land.';
+      }
+      return 'Q plays your tape backwards. The dotted lines show where you would go.';
     },
   },
 ];
@@ -206,12 +289,14 @@ function approach(v, target, step) {
 function parseLevel(def) {
   const T = CONFIG.TILE, rows = def.map, H = rows.length, W = rows[0].length;
   let spawn = null, flag = null;
+  const spikes = rows.map(() => new Uint8Array(W));
   const grid = rows.map((row, r) => {
     if (row.length !== W) throw new Error('Level "' + def.name + '": row ' + r + ' is ' + row.length + ' wide, expected ' + W);
     const cells = new Uint8Array(W);
     for (let c = 0; c < W; c++) {
       const ch = row[c];
       if (ch === '#') cells[c] = 1;
+      else if (ch === '^') spikes[r][c] = 1;
       else if (ch === 'P') spawn = { c, r };
       else if (ch === 'F') flag = { c, r };
     }
@@ -220,7 +305,8 @@ function parseLevel(def) {
   if (!spawn) throw new Error('Level "' + def.name + '" has no P (player start)');
   if (!flag) throw new Error('Level "' + def.name + '" has no F (flag)');
   return {
-    name: def.name, def, W, H, grid, pxW: W * T, pxH: H * T,
+    name: def.name, def, W, H, grid, spikes, pxW: W * T, pxH: H * T,
+    camBottom: H * T + (def.padBottom || 0),      // the camera may show this far down (padBottom px of rock under the map)
     spawn: { x: spawn.c * T + (T - CONFIG.PLAYER_W) / 2, y: (spawn.r + 1) * T - CONFIG.PLAYER_H },
     flag: { c: flag.c, r: flag.r, x: flag.c * T, y: (flag.r - 1) * T, w: T, h: 2 * T },
     // Outside the map: walls at the sides, floor below, open sky above.
@@ -297,7 +383,7 @@ function resetLevel(g) {
   g.stats = { tapes: 0, echoes: 0 };
   g.note = null;       // short message, e.g. "Echoes start from the ground."
   g.flags = {};        // scratch space for level hints
-  g.cam = { x: 0, y: 0, px: 0, py: 0, tx: 0, ty: g.level.pxH - C.VIEW_H, wide: false };
+  g.cam = { x: 0, y: 0, px: 0, py: 0, tx: 0, ty: g.level.camBottom - C.VIEW_H, wide: false };
   aimCamera(g);
   g.cam.x = g.cam.px = g.cam.tx; g.cam.y = g.cam.py = g.cam.ty;
   g.events.push({ type: 'reset' });
@@ -346,7 +432,8 @@ function startEcho(g, kind) {
   if (CONFIG.ECHO_NEEDS_GROUND && !g.player.grounded) { say(g, 'Echoes start from the ground.'); g.events.push({ type: 'deny' }); return false; }
   const frames = kind === 'reverse' ? TapeOps.reverse(g.tape.frames) : g.tape.frames;
   g.player.vx = 0;                 // start clean, so hands-off playback matches the dotted preview
-  g.echo = { kind, frames, i: 0 };
+  const pv = previewEcho(g, kind);  // where it would end hands-off (hints use this)
+  g.echo = { kind, frames, i: 0, endX: pv ? pv.end.x : g.player.x };
   g.stats.echoes++;
   g.events.push({ type: 'echoStart', kind, seconds: g.tape.seconds });
   return true;
@@ -474,16 +561,29 @@ function aimCamera(g) {
   const mBot = cam.wide ? C.VIEW_H * 0.45 : C.VIEW_H * 0.25;
   if (cx < cam.tx + mx) cam.tx = cx - mx;
   else if (cx > cam.tx + C.VIEW_W - mx) cam.tx = cx - (C.VIEW_W - mx);
-  if (L.pxH <= C.VIEW_H && !cam.wide && p.grounded) cam.ty = L.pxH - C.VIEW_H;   // whole level fits: rest on the full view
+  // Whole level fits, or you are standing near the bottom of a taller one: rest on the lowest view.
+  if (!cam.wide && p.grounded && (L.camBottom <= C.VIEW_H || cy > L.camBottom - C.VIEW_H * 0.55)) cam.ty = L.camBottom - C.VIEW_H;
   else if (cy < cam.ty + mTop) cam.ty = cy - mTop;
   else if (cy > cam.ty + C.VIEW_H - mBot) cam.ty = cy - (C.VIEW_H - mBot);
   cam.tx = clamp(cam.tx, 0, Math.max(0, L.pxW - C.VIEW_W));
-  cam.ty = Math.min(cam.ty, L.pxH - C.VIEW_H);       // no upper limit: the sky is open
+  cam.ty = Math.min(cam.ty, L.camBottom - C.VIEW_H); // no upper limit: the sky is open
 }
 
 function touchingFlag(g) {
   const p = g.player, f = g.level.flag;
   return p.x < f.x + f.w && p.x + p.w > f.x && p.y < f.y + f.h && p.y + p.h > f.y;
+}
+
+// Spikes fill the lower part of their tile, so brushing the air above the tips is safe.
+const SPIKE_TOP = 0.4;
+function touchingSpikes(g) {
+  const T = CONFIG.TILE, L = g.level, p = g.player;
+  const c0 = Math.max(0, Math.floor((p.x + EPS) / T)), c1 = Math.min(L.W - 1, Math.floor((p.x + p.w - EPS) / T));
+  const r0 = Math.max(0, Math.floor((p.y + EPS) / T)), r1 = Math.min(L.H - 1, Math.floor((p.y + p.h - EPS) / T));
+  for (let r = r0; r <= r1; r++) for (let c = c0; c <= c1; c++) {
+    if (L.spikes[r][c] && p.y + p.h > (r + SPIKE_TOP) * T) return true;
+  }
+  return false;
 }
 
 /* ---- one tick of the whole game ---- */
@@ -502,6 +602,16 @@ function stepGame(g, inp) {
   }
   stepPlayer(g, g.won ? NO_INPUT : inp);
 
+  if (!g.won && touchingSpikes(g)) {
+    // Back to the start, but the tape (and the tape / echo counts) survive so one slip does not cost the whole set-up.
+    const at = { x: g.player.x + g.player.w / 2, y: g.player.y + g.player.h }, tape = g.tape, stats = g.stats;
+    resetLevel(g);
+    g.tape = tape; g.stats = stats;
+    g.events.push({ type: 'die', x: at.x, y: at.y });
+    say(g, tape ? 'Spikes. Back to the start, tape kept.' : 'Spikes. Back to the start.');
+    return;
+  }
+
   if (!g.won && touchingFlag(g)) {
     g.won = true; g.clearTicks = g.tick;
     if (g.rec) g.rec = null;
@@ -516,7 +626,7 @@ function stepGame(g, inp) {
   cam.y += (cam.ty - cam.y) * 0.2;
 }
 
-const API = { CONFIG, MAX_FRAMES, LEVELS, TapeOps, parseLevel, moveBody, onGround, overlapsSolid, createGame, resetLevel, stepGame, previewEcho, makeTape };
+const API = { CONFIG, MAX_FRAMES, LEVELS, TapeOps, parseLevel, moveBody, onGround, overlapsSolid, touchingSpikes, createGame, resetLevel, stepGame, previewEcho, makeTape };
 if (typeof module !== 'undefined' && module.exports) module.exports = API;
 
 /* ============================== 6. BROWSER ============================== */
@@ -543,7 +653,9 @@ function startBrowser() {
     Promise.all([document.fonts.load(F.ui(15, 600)), document.fonts.load(F.ui(12, 500)), document.fonts.load(F.ui(11, 700)), document.fonts.load(F.dot(32))]).catch(() => {});
   }
 
-  let game = createGame(0);
+  // index.html?level=2 starts on level 2 (handy for demos and testing).
+  const wanted = parseInt(new URLSearchParams(window.location.search).get('level'), 10);
+  let game = createGame(LEVELS[wanted - 1] ? wanted - 1 : 0);
   let started = false, paused = false;
   let viewScale = 1, clock = 0;
   const fx = { particles: [], ghosts: [], trail: [], squash: 0, deckA: 1, hintA: 1 };
@@ -626,6 +738,7 @@ function startBrowser() {
         case 'rev': tone(150, clamp(a || 0.4, 0.25, 0.9), 'sawtooth', 880, 0.24); break;
         case 'fwd': tone(660, clamp(a || 0.4, 0.25, 0.9), 'sawtooth', 200, 0.2); break;
         case 'deny': tone(110, 0.12, 'square', 90, 0.25); break;
+        case 'die': tone(300, 0.28, 'sawtooth', 55, 0.3); break;
         case 'win': [523, 659, 784, 1047].forEach((fr, i) => tone(fr, 0.18, 'triangle', null, 0.45, i * 0.09)); break;
       }
     }
@@ -660,6 +773,7 @@ function startBrowser() {
         case 'deny': Sfx.play('deny'); break;
         case 'win': Sfx.play('win'); confetti(); break;
         case 'reset': fx.particles.length = 0; fx.ghosts.length = 0; fx.trail.length = 0; fx.squash = 0; break;
+        case 'die': Sfx.play('die'); dust(e.x, e.y, 14); dust(cx, feet, 14); break;
       }
     }
   }
@@ -757,6 +871,7 @@ function startBrowser() {
     const c0 = Math.max(0, Math.floor(camX / T)), c1 = Math.min(L.W - 1, Math.floor((camX + VW) / T));
     const r0 = Math.max(0, Math.floor(camY / T)), r1 = Math.min(L.H - 1, Math.floor((camY + VH) / T));
     ctx.fillStyle = PAL.rock;
+    if (L.camBottom > L.pxH) ctx.fillRect(0, L.pxH, L.pxW, L.camBottom - L.pxH + 1);   // bedrock under the map
     for (let r = r0; r <= r1; r++) {
       let c = c0;
       while (c <= c1) {
@@ -779,6 +894,32 @@ function startBrowser() {
           ctx.fillStyle = 'rgba(244,201,164,0.13)'; ctx.fillRect(x, y + 3, T + 0.5, 6);
           ctx.fillStyle = PAL.rim; ctx.fillRect(x, y, T + 0.5, 3);
         }
+      }
+    }
+  }
+
+  function drawSpikes(camX, camY) {
+    const L = game.level;
+    const c0 = Math.max(0, Math.floor(camX / T)), c1 = Math.min(L.W - 1, Math.floor((camX + VW) / T));
+    const r0 = Math.max(0, Math.floor(camY / T)), r1 = Math.min(L.H - 1, Math.floor((camY + VH) / T));
+    for (let r = r0; r <= r1; r++) {
+      for (let c = c0; c <= c1; c++) {
+        if (!L.spikes[r][c]) continue;
+        const x = c * T, top = (r + SPIKE_TOP) * T - 2, base = (r + 1) * T;
+        ctx.fillStyle = PAL.rock;
+        ctx.beginPath();
+        for (let i = 0; i < 2; i++) {
+          const sx = x + (i * T) / 2;
+          ctx.moveTo(sx, base + 0.6); ctx.lineTo(sx + T / 4, top); ctx.lineTo(sx + T / 2, base + 0.6);
+        }
+        ctx.closePath(); ctx.fill();
+        ctx.strokeStyle = PAL.rim; ctx.lineWidth = 1.5; ctx.lineJoin = 'round';
+        ctx.beginPath();
+        for (let i = 0; i < 2; i++) {
+          const sx = x + (i * T) / 2;
+          ctx.moveTo(sx + 1, base); ctx.lineTo(sx + T / 4, top); ctx.lineTo(sx + T / 2 - 1, base);
+        }
+        ctx.stroke();
       }
     }
   }
@@ -1057,6 +1198,7 @@ function startBrowser() {
     ctx.save();
     ctx.translate(-camX, -camY);
     drawTiles(camX, camY);
+    drawSpikes(camX, camY);
     drawFlag();
     drawTrail();
     drawPreviews();

@@ -231,5 +231,199 @@ console.log('\n11. Fuzz: random keys for 200,000 ticks, player never ends up ins
   console.log('  info random play cleared the level ' + wins + ' times, highest point reached ' + (maxUp / T).toFixed(0) + ' tiles above the top of the map');
 }
 
+/* ---------------- Level 2, "The Long Drop" (from Sachin's map1.tmx) ---------------- */
+const L2 = 1;
+const L2_TOP = 3 * T, L2_FLOOR = 15 * T, L2_SLAB = 7 * T, L2_BRIDGE = 4 * T, L2_EDGE = 11 * T, L2_SLAB_END = 23 * T;
+const died = (g) => g.events.some((e) => e.type === 'die');
+// Like run(), but stops the moment the spikes get you. Returns true if they did.
+function runSafe(g, o, ticks, until) {
+  for (let i = 0; i < ticks; i++) {
+    stepGame(g, inp(o));
+    if (died(g)) return true;
+    if (o) { o = Object.assign({}, o, { jumpPressed: false, rec: false, fwd: false, rev: false, restart: false }); }
+    if (until && until(g)) return false;
+  }
+  return false;
+}
+const on2 = (g, top, x0, x1) => g.player.grounded && Math.abs(feet(g) - top) < 0.01 && g.player.x + g.player.w > x0 && g.player.x < x1;
+const onSlab2 = (g) => on2(g, L2_SLAB, 16 * T, 23 * T);
+const onBridge2 = (g) => on2(g, L2_BRIDGE, 26 * T, 30 * T);
+const onFloor2 = (g) => on2(g, L2_FLOOR, 5 * T, 11 * T);
+const netDx = (g) => g.tape.pts[g.tape.pts.length - 1][0];
+
+// Tape 1: press R on the top ledge, run off the edge holding D, land on the floor.
+function recordDrop(fromEdge) {
+  const g = createGame(L2);
+  if (fromEdge) { run(g, { right: true }, 300, (s) => s.player.x + s.player.w >= L2_TOP - 1); run(g, null, 20); }
+  stepGame(g, inp({ rec: true }));
+  run(g, { right: true }, 600, (s) => !s.rec);
+  return g;
+}
+// Tape 2: step right, Q hands off, R at the top, fall straight down.
+function recordStraight(g, stepRight) {
+  const x0 = g.player.x;
+  run(g, { right: true }, 300, (s) => s.player.x >= x0 + stepRight); run(g, null, 20);
+  stepGame(g, inp({ rev: true }));
+  run(g, null, 600, (s) => !s.echo);
+  stepGame(g, inp({ rec: true }));
+  run(g, null, 600, (s) => s.player.grounded && !s.rec);
+  return g;
+}
+function launchFromEdge(g, back) {
+  run(g, { right: true }, 600, (s) => s.player.x + s.player.w >= L2_EDGE - back); run(g, null, 20);
+  stepGame(g, inp({ rev: true, right: true }));
+  if (runSafe(g, { right: true }, 900, (s) => s.player.grounded && !s.echo)) return true;
+  return runSafe(g, null, 6);                                // let the landing settle
+}
+function slabToFlag(g) {
+  run(g, { right: true }, 600, (s) => s.player.x + s.player.w >= L2_SLAB_END - 1); run(g, null, 20);
+  stepGame(g, inp({ rev: true, right: true }));
+  if (runSafe(g, { right: true }, 900, (s) => s.won || (s.player.grounded && !s.echo))) return false;
+  if (!g.won) run(g, { left: true }, 300, (s) => s.won);     // flew over the flag: walk back to it
+  return g.won;
+}
+
+console.log('\n12. Level 2 sanity');
+{
+  const g = createGame(L2);
+  const def = G.LEVELS[L2];
+  check('level 2 exists and every row is 32 wide', def.map.length === 20 && def.map.every((r) => r.length === 32));
+  check('player starts standing on the top-left ledge', on2(g, L2_TOP, 0, 3 * T), 'feet ' + feet(g));
+  check('flag sits on the bridge', g.level.flag.c === 27 && g.level.flag.r === 3 && g.level.solid(27, 4));
+  check('spikes line the pit floor', g.level.spikes[19].reduce((a, b) => a + b, 0) === 19 && !g.level.solid(15, 19));
+  check('level 1 has no spikes', createGame(0).level.spikes.every((row) => row.every((v) => v === 0)));
+}
+
+console.log('\n13. Level 2: spikes');
+{
+  const g = createGame(L2);
+  run(g, { right: true }, 900, (s) => onFloor2(s));
+  check('walked down the steps to the floor', onFloor2(g) && g.tape === null);
+  const dead = runSafe(g, { right: true }, 900);
+  check('walking off the floor into the pit kills you', dead && on2(g, L2_TOP, 0, 3 * T) && g.tick === 0, 'feet ' + feet(g));
+  const h = recordDrop(false);
+  const tape = h.tape;
+  const dead2 = runSafe(h, { right: true }, 900);
+  check('dying keeps the tape', dead2 && h.tape === tape && on2(h, L2_TOP, 0, 3 * T));
+  stepGame(h, inp({ restart: true }));
+  check('T still clears the tape', h.tape === null);
+}
+
+console.log('\n14. Level 2: plain running and jumping cannot win');
+{
+  // from the slab, the best plain jump cannot reach the bridge
+  let reached = false;
+  for (let lead = -6; lead <= 30; lead++) {
+    const g = createGame(L2);
+    g.player.x = 19 * T; g.player.y = L2_SLAB - g.player.h; g.player.grounded = true;
+    run(g, { right: true }, 300, (s) => s.player.x + s.player.w >= L2_SLAB_END - lead);
+    stepGame(g, inp({ right: true, jump: true, jumpPressed: true }));
+    runSafe(g, { right: true, jump: true }, 300, (s) => s.player.grounded || s.won);
+    if (g.won || onBridge2(g)) reached = true;
+  }
+  check('slab to bridge is too far for a plain jump', !reached);
+
+  // random left / right / jump with no tape keys: never reaches the slab, the bridge or the flag
+  let seed = 2026;
+  const rnd = () => { seed = (seed * 1664525 + 1013904223) >>> 0; return seed / 4294967296; };
+  const g = createGame(L2);
+  let wins = 0, slab = 0, deaths = 0, state = inp();
+  for (let i = 0; i < 150000; i++) {
+    if (i % 9 === 0) state = inp({ left: rnd() < 0.3, right: rnd() < 0.6, jump: rnd() < 0.4 });
+    stepGame(g, Object.assign({}, state, { jumpPressed: rnd() < 0.06, restart: rnd() < 0.0005 }));
+    if (died(g)) deaths++;
+    if (onSlab2(g) || onBridge2(g)) slab++;
+    if (g.won) { wins++; stepGame(g, inp({ restart: true })); }
+  }
+  check('150,000 ticks of tape-free play never reach the slab, bridge or flag', wins === 0 && slab === 0, deaths + ' deaths on spikes');
+}
+
+console.log('\n15. Level 2: the first tape alone is not enough');
+for (const fromEdge of [false, true]) {
+  const g = recordDrop(fromEdge);
+  check('tape 1 (' + (fromEdge ? 'R at the edge' : 'R at the start') + ') is the whole 12-tile drop and drifts right', onFloor2(g) && Math.abs(g.tape.rise - (L2_FLOOR - L2_TOP)) < 0.01 && netDx(g) > 4 * T, 'rise ' + (g.tape.rise / T).toFixed(1) + ' tiles, drift ' + netDx(g).toFixed(0) + ' px');
+  let made = 0;
+  for (const back of [0, 4, 10, 20, 40]) {
+    const h = recordDrop(fromEdge);
+    const dead = launchFromEdge(h, back);
+    if (!dead && (onSlab2(h) || onBridge2(h) || h.won)) made++;
+  }
+  check('  Q + D from the edge with that tape never reaches the slab', made === 0);
+}
+
+console.log('\n16. Level 2 intended solution: drop, Q, R at the top, straight fall, Q + D twice');
+for (const fromEdge of [false, true]) {
+  for (const stepRight of [60, 80]) {
+    for (const back of [0, 6, 14]) {
+      const tag = (fromEdge ? 'edge' : 'start') + ' / step ' + stepRight + ' / back ' + back;
+      const g = recordStraight(recordDrop(fromEdge), stepRight);
+      const okTape = onFloor2(g) && g.tape.rise >= 11.9 * T && Math.abs(netDx(g)) < 1;
+      const dead = launchFromEdge(g, back);
+      const okSlab = !dead && onSlab2(g);
+      const won = okSlab && slabToFlag(g);
+      check(tag + ': straight tape, slab, flag', okTape && okSlab && won, okTape ? (okSlab ? (won ? 'cleared at ' + (g.clearTicks * C.DT).toFixed(1) + ' s' : 'no flag') : 'missed the slab' + (dead ? ' (spikes)' : '')) : 'tape 2 rise ' + (g.tape ? (g.tape.rise / T).toFixed(1) : 'none'));
+    }
+  }
+}
+
+console.log('\n16b. Level 2 coaching along the intended route');
+{
+  const hint = (g) => G.LEVELS[L2].hint(g);
+  let g = createGame(L2);
+  check('start: told to record the drop', /Press R/.test(hint(g)), hint(g));
+  g = recordDrop(false);
+  check('landed with a drifting tape: told to step right first', /steps right/.test(hint(g)), hint(g));
+  const x0 = g.player.x;
+  run(g, { right: true }, 300, (s) => s.player.x >= x0 + 75); run(g, null, 20);
+  check('far enough right: told to press Q hands off', /Press Q, hands off/.test(hint(g)), hint(g));
+  stepGame(g, inp({ rev: true }));
+  run(g, null, 600, (s) => { hint(s); return !s.echo; });
+  check('at the top of the echo: told to press R now', /Press R now/.test(hint(g)), hint(g));
+  stepGame(g, inp({ rec: true }));
+  run(g, null, 600, (s) => s.player.grounded && !s.rec);
+  check('straight tape: sent to the edge', /very edge/.test(hint(g)), hint(g));
+  run(g, { right: true }, 600, (s) => s.player.x + s.player.w >= L2_EDGE - 2); run(g, null, 20);
+  check('at the edge: told to press Q and hold D', /Press Q and D together/.test(hint(g)), hint(g));
+  launchFromEdge(g, 0);
+  check('on the slab: sent to the right-hand end', /right-hand end/.test(hint(g)), hint(g));
+
+  // R pressed late at the top still gives a tape that works, and the hint must not call it too short
+  g = recordDrop(false);
+  const x1 = g.player.x;
+  run(g, { right: true }, 300, (s) => s.player.x >= x1 + 75); run(g, null, 20);
+  stepGame(g, inp({ rev: true })); run(g, null, 600, (s) => !s.echo);
+  run(g, null, 22);
+  stepGame(g, inp({ rec: true })); run(g, null, 600, (s) => s.player.grounded && !s.rec);
+  const late = hint(g);
+  const dead = launchFromEdge(g, 0);
+  check('R pressed 22 ticks late: still reaches the slab, and is not called too short', !dead && onSlab2(g) && !/too short/.test(late), late);
+
+  // dying with the straight tape: told the tape is kept
+  g = recordStraight(recordDrop(false), 75);
+  runSafe(g, { right: true }, 900);
+  run(g, null, 130);
+  check('after a death with a good tape: told to walk back down', /Tape kept/.test(hint(g)), hint(g));
+}
+
+console.log('\n17. Level 2 fuzz: random keys for 200,000 ticks, never inside rock');
+{
+  let seed = 777;
+  const rnd = () => { seed = (seed * 1664525 + 1013904223) >>> 0; return seed / 4294967296; };
+  const g = createGame(L2);
+  let hintBad = 0, longest = 0, bad = 0, wins = 0, deaths = 0, state = inp();
+  for (let i = 0; i < 200000; i++) {
+    if (i % 7 === 0) state = inp({ left: rnd() < 0.35, right: rnd() < 0.5, jump: rnd() < 0.3 });
+    stepGame(g, Object.assign({}, state, { jumpPressed: rnd() < 0.05, rec: rnd() < 0.01, fwd: rnd() < 0.008, rev: rnd() < 0.012, restart: rnd() < 0.0002 }));
+    if (died(g)) deaths++;
+    const p = g.player;
+    try { const h = G.LEVELS[L2].hint(g); if (typeof h !== 'string') hintBad++; else longest = Math.max(longest, h.length); } catch (err) { hintBad++; }
+    if (!isFinite(p.x) || !isFinite(p.y) || G.overlapsSolid(g.level, p.x, p.y, p.w, p.h) || G.touchingSpikes(g)) { bad++; if (bad < 4) console.log('    bad position at tick ' + i, p.x, p.y); }
+    if (g.won) { wins++; stepGame(g, inp({ restart: true })); }
+  }
+  check('never inside rock, on spikes or NaN', bad === 0, bad + ' bad ticks');
+  check('the hint never throws and always fits on one line', hintBad === 0 && longest <= 80, 'longest hint ' + longest + ' characters');
+  console.log('  info random play cleared level 2 ' + wins + ' times and hit the spikes ' + deaths + ' times');
+}
+
 console.log('\n' + pass + ' passed, ' + fail + ' failed');
 process.exit(fail ? 1 : 0);
