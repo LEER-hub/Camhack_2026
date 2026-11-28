@@ -436,10 +436,10 @@ const onUpperRunway = (g) => on3(g, 12, 10 * T, 12 * T);
 const onPad = (g) => on3(g, 12, 20 * T, 23 * T);
 const onCutSlab = (g) => on3(g, 4, 11 * T, 14 * T);
 // The one take: stand at the edge, R, step off, fall down the shaft.
-function recordTake() {
+function recordTake(fromSpawn) {
   const g = createGame(L3);
-  run(g, { right: true }, 200, (s) => s.player.x + s.player.w >= 2 * T - 1); run(g, null, 20);
-  stepGame(g, inp({ rec: true }));
+  if (fromSpawn) { stepGame(g, inp({ rec: true })); run(g, { right: true }, 200, (s) => !s.player.grounded); }   // R first, then the walk-up
+  else { run(g, { right: true }, 200, (s) => s.player.x + s.player.w >= 2 * T - 1); run(g, null, 20); stepGame(g, inp({ rec: true })); }
   run(g, { right: true }, 12); run(g, null, 300, (s) => !s.rec);
   return g;
 }
@@ -459,7 +459,8 @@ console.log('\n18. Tape edits');
   check('an unedited tape plays the take itself', take.tape.frames === raw && !G.isEdited(take.tape));
 
   const g = fresh(take);
-  check('rotate, mirror, reverse, slower and crop all apply', edit(g, 'rotate') && edit(g, 'mirror') && edit(g, 'reverse') && edit(g, 'slower') && edit(g, 'outLeft', 3) && edit(g, 'inRight', 2) && G.isEdited(g.tape));
+  check('rotate, slower and crop all apply', edit(g, 'rotate') && edit(g, 'slower') && edit(g, 'outLeft', 3) && edit(g, 'inRight', 2) && G.isEdited(g.tape));
+  check('mirror and reverse are not editor actions (rotate and Q cover them)', !G.editTape(g, 'mirror') && !G.editTape(g, 'reverse'));
   check('slow motion doubles the length of the cropped clip', g.tape.frames.length === 2 * (raw.length - 6 - 4), g.tape.frames.length + ' frames from ' + raw.length);
   check('edits never touch the take', g.tape.raw === raw && raw.length === take.tape.raw.length);
   check('speed stops at x0.5 and x2', !edit(g, 'slower') && edit(g, 'faster', 2) && !edit(g, 'faster') && g.tape.edit.speed === 2);
@@ -483,6 +484,7 @@ console.log('\n19. Level 3 sanity and the one-take rule');
   check('the take is the whole 11-tile fall and lands at the bottom of the shaft', on3(g, 14, 2 * T, 5 * T) && Math.abs(g.tape.rise - 11 * T) < 0.01, g.tape.raw.length + ' frames');
   const tape = g.tape;
   stepGame(g, inp({ rec: true }));
+  check('the walk-up is not part of the take, wherever R was pressed', g.tape.raw.every((f) => f.air) && recordTake(true).tape.raw.length === g.tape.raw.length);
   check('R is refused once a take is saved', !g.rec && g.tape === tape && g.note !== null);
   stepGame(g, inp({ restart: true }));
   stepGame(g, inp({ rec: true }));
@@ -490,15 +492,15 @@ console.log('\n19. Level 3 sanity and the one-take rule');
 }
 
 console.log('\n20. Level 3 intended solution, with the editor actions a player would press');
-for (const walkTo of [96, 104]) {
-  const g = recordTake();
+for (const [walkTo, fromSpawn] of [[96, false], [104, false], [100, true]]) {
+  const g = recordTake(fromSpawn);
   const n = g.tape.raw.length;
   run(g, { right: true }, 200, (s) => s.player.x >= walkTo); run(g, null, 20);
   // 1. rotate the fall into a dash right and crop it short: lands on the single stone
   edit(g, 'rotate', 3); edit(g, 'outLeft', 8);
   stepGame(g, inp({ fwd: true }));
   const dead1 = runSafe(g, null, 300, (s) => s.player.grounded && !s.echo); run(g, null, 10);
-  check('from x=' + walkTo + ': cropped dash lands on the stone', !dead1 && onStone(g), 'kept ' + g.tape.edit.b + ' of ' + n + ' frames, x ' + g.player.x.toFixed(0));
+  check((fromSpawn ? 'R pressed at the spawn, ' : '') + 'from x=' + walkTo + ': cropped dash lands on the stone', !dead1 && onStone(g), 'kept ' + g.tape.edit.b + ' of ' + n + ' frames, x ' + g.player.x.toFixed(0));
   // 2. plain jump up to the ledge
   stepGame(g, inp({ right: true, jump: true, jumpPressed: true }));
   runSafe(g, { right: true, jump: true }, 200, (s) => s.player.grounded); run(g, null, 20);
@@ -554,11 +556,11 @@ console.log('\n21. Level 3: each cut is needed');
   // the dash kept short for the stone is too short for the long gap
   let shortCross = 0;
   for (let x = 284; x <= 356; x += 6) { const r = tryIt(x, 12, { rot: 3, b: take.tape.raw.length - 16 }, { fwd: true }, null); if (!r.dead && onPad(r.g)) shortCross++; }
-  check('the cropped dash cannot cross the long gap', shortCross === 0);
+  check('the cropped dash, hands off at normal speed, cannot cross the long gap', shortCross === 0);
   // at normal or double speed the launch from the chamber floor never reaches the slab
   let fastSlab = 0, slowSlab = 0, spots = 0;
   for (let x = 600; x <= 672; x += 6) {
-    for (const e of [{}, { speed: 2 }, { mirror: true }, { rot: 2 }, { rot: 2, speed: 2 }]) for (const keys of [{ rev: true }, { fwd: true }]) {
+    for (const e of [{}, { speed: 2 }, { rot: 2 }, { rot: 2, speed: 2 }]) for (const keys of [{ rev: true }, { fwd: true }]) {
       const r = tryIt(x, 12, e, keys, { left: true });
       if (!r.dead && onCutSlab(r.g)) fastSlab++;
     }
@@ -568,7 +570,7 @@ console.log('\n21. Level 3: each cut is needed');
   check('only slow motion gives enough time to lean onto the slab', fastSlab === 0 && slowSlab >= spots - 2, 'slow works from ' + slowSlab + ' of ' + spots + ' spots on the floor');
   // from the chamber you cannot lean right onto the flag ledge
   let skip = 0;
-  for (let x = 630; x <= 672; x += 6) for (const e of [{}, { speed: 0.5 }, { rot: 2 }, { rot: 2, speed: 0.5 }, { mirror: true, speed: 0.5 }]) for (const keys of [{ rev: true }, { fwd: true }]) {
+  for (let x = 630; x <= 672; x += 6) for (const e of [{}, { speed: 0.5 }, { rot: 2 }, { rot: 2, speed: 0.5 }]) for (const keys of [{ rev: true }, { fwd: true }]) {
     const r = tryIt(x, 12, e, keys, { right: true });
     if (r.g.won || (!r.dead && r.g.player.x > 23 * T)) skip++;
   }
@@ -587,7 +589,7 @@ console.log('\n22. Level 3 checkpoints');
   check('standing on the chamber floor sets a checkpoint', !!g.checkpoint && g.checkpoint.r === 11);
   stepGame(g, inp({ rev: true, left: true }));              // normal speed: falls on the roof spikes
   const dead = runSafe(g, { left: true }, 700, (s) => s.player.grounded && !s.echo);
-  check('dying sends you back to the checkpoint with the take', dead && onPad(g) && g.tape === take.tape && !!g.checkpoint, 'x ' + g.player.x.toFixed(0));
+  check('dying sends you back to the checkpoint with the take, and the clock keeps running', dead && onPad(g) && g.tape === take.tape && !!g.checkpoint && g.tick > 0, 'x ' + g.player.x.toFixed(0));
   stepGame(g, inp({ restart: true }));
   check('T goes back to the very start with no take', on3(g, 3, 0, 2 * T) && g.tape === null && g.checkpoint === null);
   const h = recordDrop(false);
@@ -599,7 +601,7 @@ console.log('\n23. Level 3 fuzz: random keys and random edits for 200,000 ticks'
 {
   let seed = 4242;
   const rnd = () => { seed = (seed * 1664525 + 1013904223) >>> 0; return seed / 4294967296; };
-  const acts = ['rotate', 'mirror', 'reverse', 'faster', 'slower', 'inLeft', 'inRight', 'outLeft', 'outRight', 'reset'];
+  const acts = ['rotate', 'faster', 'slower', 'inLeft', 'inRight', 'outLeft', 'outRight', 'reset'];
   const g = createGame(L3);
   let bad = 0, hintBad = 0, longest = 0, wins = 0, deaths = 0, edits = 0, state = inp();
   for (let i = 0; i < 200000; i++) {
@@ -616,6 +618,134 @@ console.log('\n23. Level 3 fuzz: random keys and random edits for 200,000 ticks'
   check('never inside rock, on spikes, NaN or an empty tape', bad === 0, bad + ' bad ticks, ' + edits + ' edits applied');
   check('the hint never throws and always fits on one line', hintBad === 0 && longest <= 80, 'longest hint ' + longest + ' characters');
   console.log('  info random play cleared level 3 ' + wins + ' times and hit the spikes ' + deaths + ' times');
+}
+
+/* ---------------- Fireballs, missiles, level 4 "Hot Pursuit", custom levels ---------------- */
+const L4 = 3;
+const diedBy = (g) => { const e = g.events.find((ev) => ev.type === 'die'); return e ? e.by : ''; };
+
+console.log('\n24. Fireballs');
+{
+  const def = { name: 'test', map: [
+    '..........',
+    '.P......F.',
+    '####..####',
+    '#.h......#',
+    '#...v....#',
+    '#........#',
+    '##########',
+  ] };
+  const g = createGame(def);
+  check('a level given as a definition loads as a custom level', g.levelIndex === -1 && g.level.name === 'test' && g.fireballs.length === 2);
+  const h = g.fireballs[0], v = g.fireballs[1];
+  let minX = h.x, maxX = h.x, minY = v.y, maxY = v.y, turnsH = 0, turnsV = 0, lastVx = h.vx, lastVy = v.vy;
+  for (let i = 0; i < 1500; i++) {
+    stepGame(g, inp());
+    const a = g.fireballs[0], b = g.fireballs[1];
+    minX = Math.min(minX, a.x); maxX = Math.max(maxX, a.x); minY = Math.min(minY, b.y); maxY = Math.max(maxY, b.y);
+    if (a.vx !== lastVx) { turnsH++; lastVx = a.vx; } if (b.vy !== lastVy) { turnsV++; lastVy = b.vy; }
+  }
+  const R = G.FIRE_R;
+  check('the sideways fireball patrols between the walls and never enters rock', turnsH >= 4 && minX >= 1 * T + R - 3 && maxX <= 9 * T - R + 3 && Math.abs(g.fireballs[0].y - 3.5 * T) < 1e-9, 'x ' + minX.toFixed(0) + ' to ' + maxX.toFixed(0));
+  check('the up-and-down fireball turns at rock, and at the top of the map', turnsV >= 4 && minY >= R - 3 && maxY <= 6 * T - R + 3, 'y ' + minY.toFixed(0) + ' to ' + maxY.toFixed(0));
+  // drop the player into the room: sooner or later a fireball gets them
+  const k = createGame(def);
+  k.player.x = 4 * T + 6; k.player.y = 4 * T;
+  let by = '';
+  for (let i = 0; i < 2000 && !by; i++) { stepGame(k, inp()); by = diedBy(k); }
+  check('touching a fireball sends you back to the start', by === 'Burnt' && k.tick === 0 && Math.abs(k.player.x - k.level.spawn.x) < 1e-9, by || 'survived');
+  check('fireballs go back to where they started when you die', Math.abs(k.fireballs[0].x - 2.5 * T) < 1e-9 && Math.abs(k.fireballs[1].y - 4.5 * T) < 1e-9);
+  check('levels 1 to 3 have no fireballs and no missiles', [0, 1, 2].every((i) => { const q = createGame(i); return q.fireballs.length === 0 && G.missileCountdown(q) === null; }));
+}
+
+console.log('\n25. Missiles');
+{
+  const g = createGame(L4);
+  check('level 4 starts a 25 s countdown', G.missileCountdown(g) === 25 && g.missiles.length === 0);
+  let firstAt = -1, by = '', t = 0;
+  for (; t < 60 * 60 && !by; t++) {
+    stepGame(g, inp());
+    if (firstAt < 0 && g.missiles.length) firstAt = t + 1;
+    by = diedBy(g);
+  }
+  check('no missile before the countdown ends, the first exactly when it does', firstAt === 25 * 60, 'first missile at ' + (firstAt / 60).toFixed(2) + ' s');
+  check('standing still, the missile finds you', by === 'Missile', by + ' at ' + (t / 60).toFixed(1) + ' s');
+  check('dying clears the missiles and restarts the countdown', g.missiles.length === 0 && g.tick === 0 && G.missileCountdown(g) === 25);
+  // a missile burns out, and a new one keeps coming every 4 s
+  const k = createGame(L4);
+  let most = 0, launches = 0;
+  for (let i = 0; i < 60 * 60; i++) {
+    const dir = Math.floor(i / 50) % 2 ? { left: true } : { right: true };    // pace the ledge
+    stepGame(k, inp(i > 24 * 60 ? dir : {}));
+    if (k.events.some((e) => e.type === 'missile')) launches++;
+    if (diedBy(k)) break;
+    most = Math.max(most, k.missiles.length);
+  }
+  check('missiles launch one after another and burn out', launches >= 2 && most <= 3, launches + ' launched, at most ' + most + ' in the air');
+  // missiles are slower than running
+  const M = G.LEVELS[L4].missiles;
+  check('a missile is slower than a running player', (M.speed || 130) < C.RUN_SPEED);
+}
+
+console.log('\n26. Level 4 "Hot Pursuit"');
+// Plays level 4 the intended way: record the fall, cross the pit jumping the floor fireball, Q + D at the far wall.
+function playL4(w1, w2) {
+  const g = createGame(L4);
+  let dead = false;
+  const go = (o, n, until) => { for (let i = 0; i < n && !dead; i++) { stepGame(g, inp(o)); if (died(g)) dead = true; if (o) o = Object.assign({}, o, { rec: false, rev: false, fwd: false, jumpPressed: false }); if (until && until(g)) break; } };
+  go({ right: true }, 400, (s) => s.player.x + s.player.w >= LEFT_EDGE - 6); go(null, 10);
+  go({ rec: true }, 1);
+  go({ right: true }, 400, (s) => !s.rec);
+  go(null, w1);
+  for (let i = 0; i < 900 && !dead && g.player.x + g.player.w < RIGHT_EDGE - 0.01; i++) {
+    const p = g.player, f = g.fireballs.find((q) => q.vx && q.y > 440);
+    const jump = p.grounded && f && f.x - (p.x + p.w / 2) > 0 && f.x - (p.x + p.w / 2) < 45;
+    stepGame(g, inp({ right: true, jump: jump || !p.grounded, jumpPressed: jump }));
+    if (died(g)) dead = true;
+  }
+  go(null, w2);
+  go({ rev: true, right: true }, 1);
+  go({ right: true }, 600, (s) => s.won || (s.player.grounded && !s.echo));
+  go({ right: true }, 300, (s) => s.won);
+  return { g, dead };
+}
+{
+  const g0 = createGame(L4);
+  check('level 4 exists with five fireballs', G.LEVELS[L4].map.every((r) => r.length === 32) && g0.fireballs.length === 5 && onLeft(g0));
+  let wins = 0, tries = 0, best = null;
+  for (let w1 = 0; w1 <= 100; w1 += 20) for (let w2 = 0; w2 <= 150; w2 += 15) { tries++; const r = playL4(w1, w2); if (!r.dead && r.g.won) { wins++; if (!best) best = r.g; } }
+  check('level 4 can be cleared, and timing matters', wins >= 10 && wins < tries, wins + ' of ' + tries + ' timings clear it' + (best ? ', first in ' + (best.clearTicks * C.DT).toFixed(1) + ' s' : ''));
+  check('a clear needs the tape: one recording, one echo', !!best && best.stats.tapes === 1 && best.stats.echoes === 1);
+  let reach = -Infinity, crossed = false;
+  for (let lead = 0; lead <= 12; lead++) {
+    const g = createGame(L4);
+    run(g, { right: true }, 400, (s) => s.player.x + s.player.w >= LEFT_EDGE - lead * 3);
+    stepGame(g, inp({ right: true, jump: true, jumpPressed: true }));
+    runSafe(g, { right: true, jump: true }, 300, (s) => s.player.grounded);
+    reach = Math.max(reach, g.player.x + g.player.w);
+    if (g.won || onRight(g)) crossed = true;
+  }
+  check('a plain jump still cannot cross', !crossed && reach < RIGHT_EDGE, 'best reach x=' + reach.toFixed(0));
+}
+
+console.log('\n27. Level 4 fuzz: random keys for 200,000 ticks');
+{
+  let seed = 9001;
+  const rnd = () => { seed = (seed * 1664525 + 1013904223) >>> 0; return seed / 4294967296; };
+  const g = createGame(L4);
+  let bad = 0, hintBad = 0, wins = 0, burnt = 0, shot = 0, state = inp();
+  for (let i = 0; i < 200000; i++) {
+    if (i % 7 === 0) state = inp({ left: rnd() < 0.35, right: rnd() < 0.5, jump: rnd() < 0.3 });
+    stepGame(g, Object.assign({}, state, { jumpPressed: rnd() < 0.05, rec: rnd() < 0.01, fwd: rnd() < 0.008, rev: rnd() < 0.012, restart: rnd() < 0.0002 }));
+    const by = diedBy(g); if (by === 'Burnt') burnt++; if (by === 'Missile') shot++;
+    const p = g.player;
+    try { if (typeof G.LEVELS[L4].hint(g) !== 'string') hintBad++; } catch (err) { hintBad++; }
+    if (!isFinite(p.x) || !isFinite(p.y) || G.overlapsSolid(g.level, p.x, p.y, p.w, p.h) || G.hazardHit(g)) bad++;
+    if (g.missiles.some((m) => !isFinite(m.x) || !isFinite(m.y)) || g.fireballs.some((f) => !isFinite(f.x) || !isFinite(f.y)) || g.missiles.length > 4) bad++;
+    if (g.won) { wins++; stepGame(g, inp({ restart: true })); }
+  }
+  check('never inside rock or left touching a hazard, no NaN, hint never throws', bad === 0 && hintBad === 0, bad + ' bad ticks');
+  console.log('  info random play cleared level 4 ' + wins + ' times, burnt ' + burnt + ' times, hit by missiles ' + shot + ' times');
 }
 
 console.log('\n' + pass + ' passed, ' + fail + ' failed');

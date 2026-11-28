@@ -17,3 +17,12 @@ CamHack requires every submission to say how AI was used. Keep this file up to d
 - Claude wrote: the tape edits (`TapeOps.rotate`, `TapeOps.crop`, non-destructive edit state), the motion editor screen (TAB), checkpoints, the one-take rule, the level 3 map and hints, and the checks in `test/logic.test.js`.
 - Claude designed the level 3 layout by simulating each station headlessly until every edit was needed and the intended route was reliable. Separate Claude agents then reviewed it.
 - Claude chose (Arya can overrule): the editor is switched on for level 3 only so levels 1 and 2 keep working as designed; overlay is not included yet.
+
+## Fireballs, missiles, level 4 and the level editor (28 Nov 2026)
+
+- Tool: Claude Code (Claude Fable 5.2), directed by Arya.
+- Arya's brief: a level editor, moving spikes (fireballs), tracking missiles if you take too long, and a cleaner motion editor with duplicate features removed.
+- Claude wrote: fireballs (`h` and `v` tiles), the missile timer, level 4 "Hot Pursuit", the in-game level editor (L), and their checks in `test/logic.test.js`.
+- Claude removed mirror and the reverse toggle from the motion editor: rotating twice mirrors a straight move, and Q already plays a tape backwards.
+- Claude agents reviewed the motion editor branch; their findings were fixed here (the walk-up is no longer part of a one-take recording, earlier checkpoints, clearer hints).
+- Claude chose (Arya can overrule): missiles fly through rock, are slower than running and burn out after 9 s; level 4 reuses level 1's chasm.

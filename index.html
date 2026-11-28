@@ -57,8 +57,8 @@
      - Q plays the frames last-to-first with every step undone, so a fall
        becomes a launch of exactly the same height.
      - TAB opens the motion editor (on levels that allow it). There the saved
-       recording can be cropped, rotated, mirrored, reversed, sped up or slowed
-       down, like a clip in a video editor. The original take is never lost.
+       recording can be cropped, rotated, sped up or slowed down, like a clip
+       in a video editor. The original take is never lost.
    ===================================================================== */
 
 /* ============================== 1. CONFIG ============================== */
@@ -93,6 +93,7 @@ const MAX_FRAMES = Math.round(CONFIG.TAPE_SECONDS / CONFIG.DT);
 /* ============================== 2. LEVELS ==============================
    Legend:   #  rock      .  air      P  player start      F  flag (goal)
              ^  spikes (touch them and the level restarts)
+             h  fireball that patrols left and right      v  fireball that patrols up and down
    Every row must be the same length. One character is one tile.          */
 const LEVELS = [
   {
@@ -229,7 +230,7 @@ const LEVELS = [
     editor: true,          // TAB opens the motion editor on this level
     oneTake: true,         // R only works until a tape is saved
     pinned: true,          // no leaning while a tape pins you under a ceiling
-    checkpoints: [[7, 13], [10, 11], [20, 11], [21, 11], [22, 11], [11, 3], [12, 3], [13, 3]],
+    checkpoints: [[2, 13], [3, 13], [4, 13], [7, 13], [10, 11], [20, 11], [21, 11], [22, 11], [11, 3], [12, 3], [13, 3]],
     map: [
       '##############.........#########',
       '...#...................####.....',
@@ -261,13 +262,50 @@ const LEVELS = [
       if (!tape) return at(3) ? 'One take only. Stand at the edge, press R, then step off and fall.' : 'No take. Press T, then press R before you fall.';
       if (tape.raw.length < 30) return 'That take is too short to cut from. Press T and record the whole fall.';
       if (at(3)) return 'Take kept. Drop down the shaft.';
-      if (at(14) && mid < 5 * T) return 'TAB opens the editor. Rotate the fall into a dash, then crop it short.';
+      if (at(14) && mid < 5 * T) return 'TAB: rotate the fall into a dash right. Crop the end to stop on the stone.';
       if (at(14)) return 'Jump up to the ledge on the right.';
-      if (at(12) && mid < 12 * T) return 'A long gap. TAB: undo the crop (X resets), rotate, then press E.';
+      if (at(12) && mid < 16 * T) return 'A long gap. TAB: X to undo the crop, rotate to a dash right, then E.';
       if (at(12)) return 'Up and left. TAB: no rotation, half speed. From mid-floor, Q and hold A.';
       if (at(4) && mid < 16 * T) return 'Last cut. TAB: rotate into a dash. Press E and hold D.';
       if (at(5) && mid > 27 * T) return 'Grab the flag.';
       return 'TAB to edit your take. The dotted lines show where it would carry you.';
+    },
+  },
+  {
+    // Level 1's chasm again, now with fireballs in the pit and missiles if you dawdle.
+    name: 'Hot Pursuit',
+    missiles: { after: 25, every: 4 },
+    map: [
+      '................................',
+      '................................',
+      '................................',
+      '................v...............',
+      '................................',
+      '...P............................',
+      '#########.......................',
+      '#########...................F...',
+      '#########.............##########',
+      '#########...v.........##########',
+      '#########.........h...##########',
+      '#########.............##########',
+      '#########..........v..##########',
+      '#########.............##########',
+      '#########.............##########',
+      '#########.....h.......##########',
+      '################################',
+      '################################',
+    ],
+    hint(g) {
+      const T = CONFIG.TILE, p = g.player;
+      const feet = p.y + p.h, mid = p.x + p.w / 2;
+      if (g.won) return '';
+      if (g.echo) return 'A / D to lean  ·  Q or E to cancel';
+      if (g.rec) return g.rec.frames.length ? 'Recording. It stops when you land, or press R.' : 'Armed. Recording starts when you move.';
+      if (!p.grounded) return '';
+      if (feet < 9 * T && mid > 22 * T) return 'Grab the flag.';
+      if (feet < 9 * T) return g.tape ? 'Tape kept. Drop in and cross the pit.' : 'The same chasm, on fire. Press R, then drop into the pit.';
+      if (!g.tape || g.tape.rise < 8 * T + 2) return 'No tape for the climb. Press T, then press R before you drop.';
+      return mid > 17 * T ? 'Pick your moment. Press Q and hold D.' : 'Jump the fireball on the floor. Head for the far wall.';
     },
   },
 ];
@@ -277,8 +315,9 @@ const LEVELS = [
      dx, dy  how far the player moved that tick
      air     true if the player was off the ground at any point in the tick
      yf      which axis moved first (needed so a reversed tape retraces exactly)
-   reverse is wired to Q. crop, rotate, mirror, reverse and speed are used by
-   the motion editor (TAB). overlay is written and tested, but not used yet. */
+   reverse is wired to Q. crop, rotate and speed are used by the motion editor
+   (TAB). mirror and overlay are written and tested, but not used: a mirror is
+   two rotations of a straight move, so the editor does not need it.         */
 const TapeOps = {
   // Play it backwards: last frame first, every step undone.
   reverse(frames) {
@@ -356,7 +395,7 @@ function approach(v, target, step) {
 function parseLevel(def) {
   const T = CONFIG.TILE, rows = def.map, H = rows.length, W = rows[0].length;
   let spawn = null, flag = null;
-  const spikes = rows.map(() => new Uint8Array(W));
+  const spikes = rows.map(() => new Uint8Array(W)), fires = [];
   const grid = rows.map((row, r) => {
     if (row.length !== W) throw new Error('Level "' + def.name + '": row ' + r + ' is ' + row.length + ' wide, expected ' + W);
     const cells = new Uint8Array(W);
@@ -364,6 +403,7 @@ function parseLevel(def) {
       const ch = row[c];
       if (ch === '#') cells[c] = 1;
       else if (ch === '^') spikes[r][c] = 1;
+      else if (ch === 'h' || ch === 'v') fires.push({ c, r, dir: ch });
       else if (ch === 'P') spawn = { c, r };
       else if (ch === 'F') flag = { c, r };
     }
@@ -372,7 +412,7 @@ function parseLevel(def) {
   if (!spawn) throw new Error('Level "' + def.name + '" has no P (player start)');
   if (!flag) throw new Error('Level "' + def.name + '" has no F (flag)');
   return {
-    name: def.name, def, W, H, grid, spikes, pxW: W * T, pxH: H * T,
+    name: def.name, def, W, H, grid, spikes, fires, pxW: W * T, pxH: H * T,
     camBottom: H * T + (def.padBottom || 0),      // the camera may show this far down (padBottom px of rock under the map)
     spawn: { x: spawn.c * T + (T - CONFIG.PLAYER_W) / 2, y: (spawn.r + 1) * T - CONFIG.PLAYER_H },
     flag: { c: flag.c, r: flag.r, x: flag.c * T, y: (flag.r - 1) * T, w: T, h: 2 * T },
@@ -429,8 +469,9 @@ function moveBody(level, b, dx, dy, yFirst) {
 /* =============================== 5. GAME =============================== */
 const NO_INPUT = { left: false, right: false, jump: false, jumpPressed: false, rec: false, fwd: false, rev: false, restart: false };
 
-function createGame(levelIndex) {
-  const g = { levelIndex, level: parseLevel(LEVELS[levelIndex]), events: [] };
+function createGame(level) {
+  const custom = typeof level !== 'number';
+  const g = { levelIndex: custom ? -1 : level, level: parseLevel(custom ? level : LEVELS[level]), events: [] };
   resetLevel(g);
   return g;
 }
@@ -451,6 +492,12 @@ function resetLevel(g) {
   g.note = null;       // short message, e.g. "Echoes start from the ground."
   g.flags = {};        // scratch space for level hints
   g.checkpoint = null; // last checkpoint tile stood on (levels that list checkpoints)
+  const fireStep = (g.level.def.fireSpeed || 130) * C.DT;
+  g.fireballs = g.level.fires.map((f) => ({
+    x: (f.c + 0.5) * C.TILE, y: (f.r + 0.5) * C.TILE,
+    vx: f.dir === 'h' ? fireStep : 0, vy: f.dir === 'v' ? fireStep : 0,
+  }));
+  g.missiles = [];
   g.cam = { x: 0, y: 0, px: 0, py: 0, tx: 0, ty: g.level.camBottom - C.VIEW_H, wide: false };
   aimCamera(g);
   g.cam.x = g.cam.px = g.cam.tx; g.cam.y = g.cam.py = g.cam.ty;
@@ -465,18 +512,16 @@ function isIdle(f) { return Math.abs(f.dx) < 1e-9 && Math.abs(f.dy) < 1e-9; }
 /* ---- motion editor ----
    A tape keeps the original take (raw) and an edit. The frames that E and Q
    play are worked out from the two, so no edit ever destroys the take.
-   Order: crop, then reverse, mirror, rotate, speed.                       */
+   Order: crop, then rotate, then speed.                                   */
 const EDIT_SPEEDS = [0.5, 1, 2];
 const CROP_STEP = 2, CROP_MIN = 4;        // frames
-function newEdit(n) { return { a: 0, b: n, speed: 1, rot: 0, mirror: false, reverse: false }; }
+function newEdit(n) { return { a: 0, b: n, speed: 1, rot: 0 }; }
 function isEdited(t) {
   const e = t.edit;
-  return e.a !== 0 || e.b !== t.raw.length || e.speed !== 1 || e.rot !== 0 || e.mirror || e.reverse;
+  return e.a !== 0 || e.b !== t.raw.length || e.speed !== 1 || e.rot !== 0;
 }
 function applyEdit(raw, e) {
   let f = TapeOps.crop(raw, e.a, e.b);
-  if (e.reverse) f = TapeOps.reverse(f);
-  if (e.mirror) f = TapeOps.mirror(f);
   if (e.rot) f = TapeOps.rotate(f, e.rot);
   if (e.speed !== 1) f = TapeOps.speed(f, e.speed);
   return f;
@@ -488,8 +533,6 @@ function editTape(g, action) {
   const e = Object.assign({}, t.edit), n = t.raw.length, before = JSON.stringify(e);
   switch (action) {
     case 'rotate': e.rot = (e.rot + 1) % 4; break;
-    case 'mirror': e.mirror = !e.mirror; break;
-    case 'reverse': e.reverse = !e.reverse; break;
     case 'faster': e.speed = EDIT_SPEEDS[Math.min(EDIT_SPEEDS.length - 1, EDIT_SPEEDS.indexOf(e.speed) + 1)]; break;
     case 'slower': e.speed = EDIT_SPEEDS[Math.max(0, EDIT_SPEEDS.indexOf(e.speed) - 1)]; break;
     case 'inLeft': e.a = Math.max(0, e.a - CROP_STEP); break;
@@ -533,6 +576,7 @@ function stopRecording(g, why) {
   const frames = g.rec.frames;
   g.rec = null;
   while (frames.length && isIdle(frames[frames.length - 1])) frames.pop();   // drop standing still at the end
+  if (g.level.def.oneTake) while (frames.length && !frames[0].air) frames.shift();   // one-take levels: drop the walk-up before the fall
   if (!frames.length) { say(g, 'Nothing recorded.'); g.events.push({ type: 'recCancel' }); return; }
   g.tape = makeTape(frames);
   g.stats.tapes++;
@@ -701,6 +745,56 @@ function touchingSpikes(g) {
   return false;
 }
 
+/* ---- moving hazards ----
+   Fireballs patrol in a straight line and turn round at rock or the edge of the map.
+   Missiles: on a level with  missiles: { after: 30 }  (seconds), once that long has
+   passed a homing missile launches every few seconds. They fly through rock, turn
+   slowly and burn out, so you can outrun or side-step them. Dying resets the clock. */
+const FIRE_R = 9;
+function stepHazards(g) {
+  const T = CONFIG.TILE, L = g.level, dt = CONFIG.DT;
+  const wall = (x, y) => { const r = Math.floor(y / T); return r < 0 || L.solid(Math.floor(x / T), r); };
+  for (const f of g.fireballs) {
+    if (f.vx) { if (wall(f.x + f.vx + Math.sign(f.vx) * FIRE_R, f.y)) f.vx = -f.vx; else f.x += f.vx; }
+    if (f.vy) { if (wall(f.x, f.y + f.vy + Math.sign(f.vy) * FIRE_R)) f.vy = -f.vy; else f.y += f.vy; }
+  }
+  const M = L.def.missiles;
+  if (!M) return;
+  const after = Math.round((M.after || 30) / dt), every = Math.round((M.every || 5) / dt), life = Math.round((M.life || 9) / dt);
+  const speed = (M.speed || 130) * dt, turn = (M.turn || 2.4) * dt;
+  const p = g.player, px = p.x + p.w / 2, py = p.y + p.h / 2;
+  if (g.tick >= after && (g.tick - after) % every === 0) {
+    let from = null;                             // the corner of the map farthest from the player
+    for (const cx of [0, L.pxW]) for (const cy of [0, L.pxH]) {
+      const d = Math.hypot(cx - px, cy - py);
+      if (!from || d > from.d) from = { x: cx, y: cy, d };
+    }
+    g.missiles.push({ x: from.x, y: from.y, a: Math.atan2(py - from.y, px - from.x), age: 0 });
+    g.events.push({ type: 'missile' });
+  }
+  for (const m of g.missiles) {
+    let d = Math.atan2(py - m.y, px - m.x) - m.a;
+    d = Math.atan2(Math.sin(d), Math.cos(d));    // shortest way round
+    m.a += clamp(d, -turn, turn);
+    m.x += Math.cos(m.a) * speed; m.y += Math.sin(m.a) * speed; m.age++;
+  }
+  if (g.missiles.some((m) => m.age >= life)) g.missiles = g.missiles.filter((m) => m.age < life);
+}
+// What, if anything, just killed the player.
+function hazardHit(g) {
+  if (touchingSpikes(g)) return 'Spikes';
+  const p = g.player;
+  const near = (x, y, r) => Math.hypot(x - clamp(x, p.x, p.x + p.w), y - clamp(y, p.y, p.y + p.h)) < r;
+  for (const f of g.fireballs) if (near(f.x, f.y, FIRE_R - 2)) return 'Burnt';
+  for (const m of g.missiles) if (near(m.x, m.y, 6)) return 'Missile';
+  return '';
+}
+// Seconds until the first missile, 0 once they are flying, null on levels without them.
+function missileCountdown(g) {
+  const M = g.level.def.missiles;
+  return M ? Math.max(0, (M.after || 30) - g.tick * CONFIG.DT) : null;
+}
+
 /* ---- one tick of the whole game ---- */
 function stepGame(g, inp) {
   g.events.length = 0;
@@ -717,9 +811,11 @@ function stepGame(g, inp) {
   }
   stepPlayer(g, g.won ? NO_INPUT : inp);
 
-  if (!g.won && touchingSpikes(g)) {
+  if (!g.won) stepHazards(g);
+  const hit = g.won ? '' : hazardHit(g);
+  if (hit) {
     // Back to the start, but the tape (and the tape / echo counts) survive so one slip does not cost the whole set-up.
-    const at = { x: g.player.x + g.player.w / 2, y: g.player.y + g.player.h }, tape = g.tape, stats = g.stats, cp = g.checkpoint;
+    const at = { x: g.player.x + g.player.w / 2, y: g.player.y + g.player.h }, tape = g.tape, stats = g.stats, cp = g.checkpoint, tick = g.tick;
     resetLevel(g);
     g.tape = tape; g.stats = stats;
     if (cp) {                                   // back to the last checkpoint instead of the very start
@@ -727,11 +823,12 @@ function stepGame(g, inp) {
       q.x = q.px = cp.c * T + (T - q.w) / 2; q.y = q.py = (cp.r + 1) * T - q.h;
       q.grounded = onGround(g.level, q);
       g.checkpoint = cp;
+      g.tick = tick;                             // the clear time covers the whole attempt
       aimCamera(g);
       g.cam.x = g.cam.px = g.cam.tx; g.cam.y = g.cam.py = g.cam.ty;
     }
-    g.events.push({ type: 'die', x: at.x, y: at.y });
-    say(g, 'Spikes. Back to the ' + (cp ? 'checkpoint' : 'start') + (tape ? ', tape kept.' : '.'));
+    g.events.push({ type: 'die', x: at.x, y: at.y, by: hit });
+    say(g, hit + '. Back to the ' + (cp ? 'checkpoint' : 'start') + (tape ? ', tape kept.' : '.'));
     return;
   }
 
@@ -760,7 +857,7 @@ function stepGame(g, inp) {
   cam.y += (cam.ty - cam.y) * 0.2;
 }
 
-const API = { CONFIG, MAX_FRAMES, LEVELS, TapeOps, parseLevel, moveBody, onGround, overlapsSolid, touchingSpikes, createGame, resetLevel, stepGame, previewEcho, makeTape, editTape, applyEdit, newEdit, isEdited, EDIT_SPEEDS };
+const API = { CONFIG, MAX_FRAMES, LEVELS, TapeOps, parseLevel, moveBody, onGround, overlapsSolid, touchingSpikes, createGame, resetLevel, stepGame, previewEcho, makeTape, editTape, applyEdit, newEdit, isEdited, EDIT_SPEEDS, stepHazards, hazardHit, missileCountdown, FIRE_R };
 if (typeof module !== 'undefined' && module.exports) module.exports = API;
 
 /* ============================== 6. BROWSER ============================== */
@@ -799,7 +896,7 @@ function startBrowser() {
   const KEYS = {
     KeyA: 'left', ArrowLeft: 'left', KeyD: 'right', ArrowRight: 'right',
     Space: 'jump', KeyW: 'jump', ArrowUp: 'jump',
-    KeyR: 'rec', KeyE: 'fwd', KeyQ: 'rev', KeyT: 'restart', KeyM: 'mute', Enter: 'next',
+    KeyR: 'rec', KeyE: 'fwd', KeyQ: 'rev', KeyT: 'restart', KeyM: 'mute', Enter: 'next', KeyL: 'build',
   };
   const down = new Set(), pressed = new Set();
   const held = (action) => { for (const code of down) if (KEYS[code] === action) return true; return false; };
@@ -815,7 +912,7 @@ function startBrowser() {
   /* ---------- motion editor (mode 2) ---------- */
   const EDIT_KEYS = {
     Digit1: 'inLeft', Digit2: 'inRight', Digit3: 'outLeft', Digit4: 'outRight',
-    KeyR: 'rotate', KeyF: 'mirror', KeyV: 'reverse',
+    KeyR: 'rotate',
     KeyW: 'faster', ArrowUp: 'faster', KeyS: 'slower', ArrowDown: 'slower',
     KeyX: 'reset', Enter: 'done', Escape: 'done',
   };
@@ -829,6 +926,129 @@ function startBrowser() {
     editing = true; down.clear(); pressed.clear(); Sfx.play('edit');
   }
 
+  /* ---------- level editor (mode 3) ----------
+     One screen, 32 x 18 tiles. Paint with the mouse, ENTER to play-test, C copies the
+     level as text to paste into LEVELS. The design is kept in this browser.        */
+  const BUILD_W = 32, BUILD_H = 18, BUILD_KEY = 'oos-your-level';
+  const TOOLS = [
+    { ch: '#', name: 'rock' }, { ch: '.', name: 'erase' }, { ch: '^', name: 'spikes' },
+    { ch: 'h', name: 'fireball ↔' }, { ch: 'v', name: 'fireball ↕' }, { ch: 'P', name: 'start' }, { ch: 'F', name: 'flag' },
+  ];
+  let building = false, testing = false, tool = 0, painting = false, erasing = false, buildMsg = '', hover = null;
+  const hasNext = () => game.levelIndex >= 0 && !!LEVELS[game.levelIndex + 1];
+  function blankBuild() {
+    const rows = [];
+    for (let r = 0; r < BUILD_H; r++) rows.push(new Array(BUILD_W).fill(r >= 15 ? '#' : '.'));
+    rows[14][2] = 'P'; rows[14][29] = 'F';
+    return { rows, editor: false, missiles: false };
+  }
+  function loadBuild() {
+    try {
+      const d = JSON.parse(window.localStorage.getItem(BUILD_KEY));
+      const ok = d && Array.isArray(d.rows) && d.rows.length === BUILD_H && d.rows.every((r) => typeof r === 'string' && r.length === BUILD_W && /^[#.^hvPF]+$/.test(r));
+      const text = ok ? d.rows.join('') : '';
+      if (ok && text.split('P').length === 2 && text.split('F').length === 2) return { rows: d.rows.map((r) => r.split('')), editor: !!d.editor, missiles: !!d.missiles };
+    } catch (err) { /* no saved level, or storage is off */ }
+    return blankBuild();
+  }
+  let build = loadBuild();
+  function buildDef() {
+    const def = { name: 'Your level', map: build.rows.map((r) => r.join('')) };
+    if (build.editor) def.editor = true;
+    if (build.missiles) def.missiles = { after: 30 };
+    return def;
+  }
+  function refreshBuild() {
+    game = createGame(buildDef()); onEvents(game.events);
+    try { window.localStorage.setItem(BUILD_KEY, JSON.stringify({ rows: build.rows.map((r) => r.join('')), editor: build.editor, missiles: build.missiles })); } catch (err) { /* storage is optional */ }
+  }
+  function openBuilder() { building = true; testing = false; editing = false; painting = false; buildMsg = ''; down.clear(); pressed.clear(); refreshBuild(); }
+  function closeBuilder() { building = false; testing = false; game = createGame(0); onEvents(game.events); last = performance.now(); acc = 0; }
+  function playBuild() { building = false; testing = true; refreshBuild(); last = performance.now(); acc = 0; }
+  function paint(c, r, ch) {
+    if (c < 0 || c >= BUILD_W || r < 0 || r >= BUILD_H) return;
+    const cur = build.rows[r][c];
+    if (cur === ch) return;
+    if (cur === 'P' || cur === 'F') { buildMsg = 'To move the start or the flag, place it somewhere else.'; return; }
+    if (ch === 'P' || ch === 'F') for (const row of build.rows) { const i = row.indexOf(ch); if (i >= 0) row[i] = '.'; }
+    build.rows[r][c] = ch; buildMsg = '';
+    refreshBuild();
+  }
+  function exportBuild() {
+    const text = "  {\n    name: 'Your level',\n" + (build.editor ? '    editor: true,\n' : '') + (build.missiles ? '    missiles: { after: 30 },\n' : '') +
+      '    map: [\n' + build.rows.map((r) => "      '" + r.join('') + "',").join('\n') + '\n    ],\n  },';
+    console.log(text);
+    const done = () => { buildMsg = 'Copied. Paste it into LEVELS in index.html, just before the last  ];'; };
+    const fail = () => { buildMsg = 'Could not reach the clipboard. The level text is in the browser console (F12).'; };
+    try { navigator.clipboard.writeText(text).then(done, fail); } catch (err) { fail(); }
+  }
+  const BUILD_KEYS = { Enter: 'play', KeyM: 'missiles', KeyG: 'editor', KeyC: 'copy', KeyN: 'clear', KeyL: 'exit', Escape: 'exit' };
+  function buildKey(code) {
+    const digit = /^Digit([1-7])$/.exec(code);
+    if (digit) { tool = +digit[1] - 1; return true; }
+    switch (BUILD_KEYS[code]) {
+      case 'play': playBuild(); return true;
+      case 'missiles': build.missiles = !build.missiles; refreshBuild(); return true;
+      case 'editor': build.editor = !build.editor; refreshBuild(); return true;
+      case 'copy': exportBuild(); return true;
+      case 'clear': build = blankBuild(); buildMsg = 'Cleared.'; refreshBuild(); return true;
+      case 'exit': closeBuilder(); return true;
+    }
+    return false;
+  }
+  // Where the mouse is: screen position in game pixels, and the tile under it.
+  function pointerAt(e) {
+    const box = canvas.getBoundingClientRect();
+    const sx = ((e.clientX - box.left) / box.width) * VW, sy = ((e.clientY - box.top) / box.height) * VH;
+    return { sx, sy, c: Math.floor((sx + game.cam.x) / T), r: Math.floor((sy + game.cam.y) / T) };
+  }
+  const TOOL_W = 104, TOOL_GAP = 6, TOOL_X = 20, TOOL_Y = 12, TOOL_H = 36;
+  function toolUnder(q) {
+    if (q.sy < TOOL_Y || q.sy > TOOL_Y + TOOL_H) return -1;
+    const i = Math.floor((q.sx - TOOL_X) / (TOOL_W + TOOL_GAP));
+    return i >= 0 && i < TOOLS.length && q.sx - TOOL_X - i * (TOOL_W + TOOL_GAP) <= TOOL_W ? i : -1;
+  }
+  function drawBuilder() {
+    ctx.strokeStyle = 'rgba(246,234,216,0.07)'; ctx.lineWidth = 1;
+    ctx.beginPath();
+    for (let c = 1; c < BUILD_W; c++) { ctx.moveTo(c * T + 0.5, 0); ctx.lineTo(c * T + 0.5, VH); }
+    for (let r = 1; r < BUILD_H; r++) { ctx.moveTo(0, r * T + 0.5); ctx.lineTo(VW, r * T + 0.5); }
+    ctx.stroke();
+    // which way each fireball will go
+    ctx.strokeStyle = '#ffe9a8'; ctx.lineWidth = 1.5;
+    for (const f of game.level.fires) {
+      const x = (f.c + 0.5) * T, y = (f.r + 0.5) * T, dx = f.dir === 'h' ? 1 : 0, dy = f.dir === 'v' ? 1 : 0;
+      ctx.beginPath(); ctx.moveTo(x - dx * 26, y - dy * 26); ctx.lineTo(x + dx * 26, y + dy * 26); ctx.stroke();
+    }
+    if (hover && toolUnder(hover) < 0 && hover.c >= 0 && hover.c < BUILD_W && hover.r >= 0 && hover.r < BUILD_H) {
+      ctx.strokeStyle = PAL.flag; ctx.lineWidth = 2; ctx.strokeRect(hover.c * T + 1, hover.r * T + 1, T - 2, T - 2);
+    }
+    TOOLS.forEach((t, i) => {
+      const x = TOOL_X + i * (TOOL_W + TOOL_GAP), on = i === tool;
+      rr(x, TOOL_Y, TOOL_W, TOOL_H, 10); ctx.fillStyle = on ? 'rgba(60,46,20,0.95)' : 'rgba(16,12,36,0.9)'; ctx.fill();
+      ctx.strokeStyle = on ? PAL.flag : PAL.line; ctx.lineWidth = on ? 2 : 1; ctx.stroke();
+      keycap(x + 18, TOOL_Y + TOOL_H / 2, String(i + 1), on ? PAL.flag : PAL.text, on, 1);
+      ctx.font = F.ui(13, 600); ctx.fillStyle = on ? PAL.flag : PAL.text; ctx.textAlign = 'left'; ctx.textBaseline = 'middle';
+      ctx.fillText(t.name, x + 36, TOOL_Y + TOOL_H / 2 + 0.5);
+    });
+    ctx.textAlign = 'right'; ctx.textBaseline = 'middle'; ctx.font = F.dot(18); ctx.fillStyle = PAL.text;
+    ctx.fillText('LEVEL EDITOR', VW - 20, TOOL_Y + TOOL_H / 2 + 1);
+    const help = 'Click or drag to paint  ·  right-click erases  ·  ENTER play  ·  M missiles ' + (build.missiles ? 'ON' : 'off') +
+      '  ·  G motion editor ' + (build.editor ? 'ON' : 'off') + '  ·  C copy  ·  N clear  ·  L exit';
+    ctx.font = F.ui(12, 600);
+    const hw = ctx.measureText(help).width + 32;
+    rr((VW - hw) / 2, VH - 40, hw, 28, 14); ctx.fillStyle = 'rgba(16,12,36,0.92)'; ctx.fill();
+    ctx.fillStyle = PAL.text; ctx.textAlign = 'center'; ctx.fillText(help, VW / 2, VH - 26 + 0.5);
+    if (buildMsg) {
+      ctx.font = F.ui(13, 600);
+      const mw = ctx.measureText(buildMsg).width + 32;
+      rr((VW - mw) / 2, VH - 78, mw, 28, 14); ctx.fillStyle = 'rgba(16,12,36,0.92)'; ctx.fill();
+      ctx.strokeStyle = PAL.flag; ctx.lineWidth = 1; ctx.stroke();
+      ctx.fillStyle = PAL.flag; ctx.fillText(buildMsg, VW / 2, VH - 64 + 0.5);
+    }
+    ctx.textBaseline = 'alphabetic';
+  }
+
   function begin() {
     Sfx.wake();
     if (!started) { started = true; last = performance.now(); acc = 0; }
@@ -836,6 +1056,7 @@ function startBrowser() {
   }
   window.addEventListener('keydown', (e) => {
     if (e.metaKey || e.ctrlKey || e.altKey) return;
+    if (building) { if (buildKey(e.code) || e.code === 'Tab') e.preventDefault(); return; }
     if (e.code === 'Tab') { e.preventDefault(); if (!e.repeat) { begin(); toggleEditor(); } return; }
     if (editing) {
       // Motion editor: the game is paused and the keys cut the tape instead.
@@ -854,14 +1075,29 @@ function startBrowser() {
     const wasWaiting = !started || paused;
     begin();
     if (action === 'mute') { Sfx.toggle(); return; }
-    if (action === 'next') { if (game.won && LEVELS[game.levelIndex + 1]) { game = createGame(game.levelIndex + 1); onEvents(game.events); } return; }
+    if (action === 'build') { openBuilder(); return; }
+    if (action === 'next') { if (game.won && hasNext()) { game = createGame(game.levelIndex + 1); onEvents(game.events); } return; }
     down.add(e.code);
     if (!wasWaiting || action === 'left' || action === 'right') pressed.add(action);
   });
   window.addEventListener('keyup', (e) => { down.delete(e.code); });
-  window.addEventListener('blur', () => { down.clear(); pressed.clear(); if (started) paused = true; });
-  document.addEventListener('visibilitychange', () => { if (document.hidden && started) { down.clear(); paused = true; } });
-  canvas.addEventListener('pointerdown', () => { canvas.focus(); begin(); });
+  window.addEventListener('blur', () => { down.clear(); pressed.clear(); painting = false; if (started && !editing && !building) paused = true; });
+  document.addEventListener('visibilitychange', () => { if (document.hidden && started) { down.clear(); if (!editing && !building) paused = true; } });
+  canvas.addEventListener('pointerdown', (e) => {
+    canvas.focus(); begin();
+    if (!building) return;
+    const q = pointerAt(e), picked = toolUnder(q);
+    if (picked >= 0) { tool = picked; return; }
+    painting = true; erasing = e.button === 2;
+    paint(q.c, q.r, erasing ? '.' : TOOLS[tool].ch);
+  });
+  canvas.addEventListener('pointermove', (e) => {
+    if (!building) return;
+    hover = pointerAt(e);
+    if (painting && toolUnder(hover) < 0) paint(hover.c, hover.r, erasing ? '.' : TOOLS[tool].ch);
+  });
+  window.addEventListener('pointerup', () => { painting = false; });
+  canvas.addEventListener('contextmenu', (e) => { if (building) e.preventDefault(); });
 
   /* ---------- sound: tiny synth, no files ---------- */
   const Sfx = (() => {
@@ -903,6 +1139,7 @@ function startBrowser() {
         case 'deny': tone(110, 0.12, 'square', 90, 0.25); break;
         case 'die': tone(300, 0.28, 'sawtooth', 55, 0.3); break;
         case 'edit': tone(540, 0.05, 'square', 720, 0.16); break;
+        case 'missile': tone(980, 0.3, 'sawtooth', 240, 0.16); break;
         case 'checkpoint': tone(660, 0.09, 'triangle', null, 0.3); tone(990, 0.12, 'triangle', null, 0.3, 0.08); break;
         case 'win': [523, 659, 784, 1047].forEach((fr, i) => tone(fr, 0.18, 'triangle', null, 0.45, i * 0.09)); break;
       }
@@ -940,6 +1177,7 @@ function startBrowser() {
         case 'reset': fx.particles.length = 0; fx.ghosts.length = 0; fx.trail.length = 0; fx.squash = 0; break;
         case 'die': Sfx.play('die'); dust(e.x, e.y, 14); dust(cx, feet, 14); break;
         case 'checkpoint': Sfx.play('checkpoint'); break;
+        case 'missile': Sfx.play('missile'); break;
       }
     }
   }
@@ -1087,6 +1325,36 @@ function startBrowser() {
         }
         ctx.stroke();
       }
+    }
+  }
+
+  function drawHazards() {
+    const TAU = Math.PI * 2;
+    for (const f of game.fireballs) {
+      const fl = reduced ? 1 : 0.85 + 0.15 * Math.sin(clock * 22 + f.x * 0.11 + f.y * 0.07);
+      ctx.fillStyle = '#ff7a2f';
+      for (let i = 3; i >= 1; i--) {
+        ctx.globalAlpha = 0.14 * (4 - i);
+        ctx.beginPath(); ctx.arc(f.x - f.vx * i * 2.6, f.y - f.vy * i * 2.6, FIRE_R - i, 0, TAU); ctx.fill();
+      }
+      ctx.globalAlpha = 0.2; ctx.fillStyle = '#ffb347';
+      ctx.beginPath(); ctx.arc(f.x, f.y, FIRE_R * 2.1 * fl, 0, TAU); ctx.fill();
+      ctx.globalAlpha = 1; ctx.fillStyle = '#ff5a1f';
+      ctx.beginPath(); ctx.arc(f.x, f.y, FIRE_R, 0, TAU); ctx.fill();
+      ctx.fillStyle = '#ffe9a8';
+      ctx.beginPath(); ctx.arc(f.x, f.y, FIRE_R * 0.5 * fl, 0, TAU); ctx.fill();
+    }
+    for (const m of game.missiles) {
+      ctx.save();
+      ctx.translate(m.x, m.y); ctx.rotate(m.a);
+      const fl = reduced ? 1 : 0.7 + 0.3 * Math.sin(clock * 40 + m.age);
+      ctx.fillStyle = '#ffb347'; ctx.globalAlpha = 0.85;
+      ctx.beginPath(); ctx.moveTo(-9, -3); ctx.lineTo(-9 - 12 * fl, 0); ctx.lineTo(-9, 3); ctx.closePath(); ctx.fill();
+      ctx.globalAlpha = 1;
+      ctx.fillStyle = PAL.ink; ctx.beginPath(); ctx.moveTo(12, 0); ctx.lineTo(-10, -7); ctx.lineTo(-10, 7); ctx.closePath(); ctx.fill();
+      ctx.fillStyle = PAL.rec; ctx.beginPath(); ctx.moveTo(10, 0); ctx.lineTo(-8, -5); ctx.lineTo(-8, 5); ctx.closePath(); ctx.fill();
+      ctx.fillStyle = PAL.text; ctx.fillRect(-2, -1.5, 5, 3);
+      ctx.restore();
     }
   }
 
@@ -1305,12 +1573,18 @@ function startBrowser() {
   function drawCorner() {
     ctx.textAlign = 'left'; ctx.textBaseline = 'alphabetic';
     ctx.font = F.ui(12, 700); ctx.fillStyle = PAL.dim;
-    ctx.fillText('LEVEL ' + (game.levelIndex + 1), 20, 30);
+    ctx.fillText(game.levelIndex < 0 ? 'YOUR LEVEL' : 'LEVEL ' + (game.levelIndex + 1), 20, 30);
     ctx.font = F.ui(15, 600); ctx.fillStyle = PAL.text;
     ctx.fillText(game.level.name, 20, 50);
     ctx.textAlign = 'right';
     ctx.font = F.ui(12, 500); ctx.fillStyle = PAL.dim;
     ctx.fillText(Sfx.isMuted() ? 'M  sound off' : 'M  sound on', VW - 20, 30);
+    ctx.fillText(testing ? 'L  back to building' : 'L  level editor', VW - 20, 48);
+    const mc = missileCountdown(game);
+    if (mc !== null && !game.won) {
+      ctx.font = F.ui(12, 700); ctx.fillStyle = mc <= 10 ? PAL.rec : PAL.dim;
+      ctx.fillText(mc > 0 ? 'Missiles in ' + Math.ceil(mc) + ' s' : 'MISSILES LIVE', VW - 20, 66);
+    }
   }
 
   function drawCard(title, lines, button) {
@@ -1363,7 +1637,7 @@ function startBrowser() {
     rr(mx, my, mw, mh, 14); ctx.clip();
     ctx.strokeStyle = 'rgba(246,234,216,0.06)'; ctx.lineWidth = 1;
     ctx.beginPath();
-    for (let gx = ox % (T * sc); gx < mw; gx += T * sc) { ctx.moveTo(mx + gx, my); ctx.lineTo(mx + gx, my + mh); }
+    for (let gx = (ox - mx) % (T * sc); gx < mw; gx += T * sc) { ctx.moveTo(mx + gx, my); ctx.lineTo(mx + gx, my + mh); }
     for (let gy = (oy - my) % (T * sc); gy < mh; gy += T * sc) { ctx.moveTo(mx, my + gy); ctx.lineTo(mx + mw, my + gy); }
     ctx.stroke();
     ctx.strokeStyle = PAL.fwd; ctx.lineWidth = 2.5; ctx.lineJoin = 'round'; ctx.lineCap = 'round';
@@ -1406,16 +1680,15 @@ function startBrowser() {
     ctx.fillRect(bx + e.b * step - 1.5, by - 2, 3, bh + 4);
 
     // What is switched on.
-    const cy = 466, cw = 141;
-    chip(40, cy, cw, 'SPEED', '×' + e.speed, e.speed !== 1);
+    const cy = 466, cw = 192;
+    chip(40, cy, cw, 'CROP', e.a === 0 && e.b === n ? 'whole take' : (e.b - e.a) + ' of ' + n + ' frames', e.a !== 0 || e.b !== n);
     chip(40 + (cw + 12), cy, cw, 'ROTATE', (e.rot * 90) + '°', e.rot !== 0);
-    chip(40 + (cw + 12) * 2, cy, cw, 'MIRROR', e.mirror ? 'on' : 'off', e.mirror);
-    chip(40 + (cw + 12) * 3, cy, cw, 'REVERSE', e.reverse ? 'on' : 'off', e.reverse);
+    chip(40 + (cw + 12) * 2, cy, cw, 'SPEED', '×' + e.speed, e.speed !== 1);
 
     // Keys, top right.
     const rows = [
-      [['1', '2'], 'crop the start'], [['3', '4'], 'crop the end'], [['R'], 'rotate 90°'], [['F'], 'mirror'],
-      [['V'], 'reverse'], [['W', 'S'], 'faster / slower'], [['X'], 'reset every edit'], [['TAB'], 'back to the game'],
+      [['1', '2'], 'crop the start'], [['3', '4'], 'crop the end'], [['R'], 'rotate 90°'],
+      [['W', 'S'], 'faster / slower'], [['X'], 'reset'], [['TAB'], 'back to the game'],
     ];
     const px = 664, py = 24, pw = 272, ph = 50 + rows.length * 31;
     rr(px, py, pw, ph, 14); ctx.fillStyle = 'rgba(18,15,42,0.96)'; ctx.fill();
@@ -1431,7 +1704,7 @@ function startBrowser() {
     });
     ctx.textBaseline = 'alphabetic';
     ctx.font = F.ui(12, 500); ctx.fillStyle = PAL.dim;
-    const tips = ['Rotate turns a fall into a dash.', 'Slow motion gives you longer to lean.', 'Crop to make a move shorter.', 'Your original take is never lost.'];
+    const tips = ['Rotate turns a fall into a dash.', 'Slow motion gives you longer to lean.', 'Crop makes a move shorter.', 'In the game, Q plays it backwards.'];
     tips.forEach((tip, i) => ctx.fillText(tip, px + 18, py + ph + 28 + i * 20));
   }
 
@@ -1466,6 +1739,7 @@ function startBrowser() {
     drawTiles(camX, camY);
     drawSpikes(camX, camY);
     drawFlag();
+    drawHazards();
     drawTrail();
     drawPreviews();
     drawGhosts();
@@ -1474,14 +1748,17 @@ function startBrowser() {
     drawPlayer(drawX, drawY);
     ctx.restore();
     pScreen = { x: drawX - camX, y: drawY - camY, w: p.w, h: p.h };
-    drawCorner();
-    drawTapeDeck();
-    drawHint();
-    drawLegend();
-    if (editing && game.tape) drawEditor();
+    if (building) drawBuilder();
+    else {
+      drawCorner();
+      drawTapeDeck();
+      drawHint();
+      drawLegend();
+      if (editing && game.tape) drawEditor();
+    }
     if (!started) drawCard(C.TITLE, ['Record yourself. Play it back wrong.', 'R records your next 3 seconds.  E replays it.  Q plays it backwards.'], 'Click to start');
     else if (paused) drawCard('PAUSED', ['Click the game to carry on.'], null);
-    else if (game.won) drawCard('LEVEL CLEAR', [clearTime() + '   ·   ' + plural(game.stats.tapes, 'tape') + '   ·   ' + plural(game.stats.echoes, 'echo').replace('echos', 'echoes'), LEVELS[game.levelIndex + 1] ? 'ENTER for the next level   ·   T to play again' : 'T to play again'], null);
+    else if (game.won) drawCard('LEVEL CLEAR', [clearTime() + '   ·   ' + plural(game.stats.tapes, 'tape') + '   ·   ' + plural(game.stats.echoes, 'echo').replace('echos', 'echoes'), hasNext() ? 'ENTER for the next level   ·   T to play again' : testing ? 'L to keep building   ·   T to play again' : 'T to play again'], null);
   }
 
   let last = performance.now(), acc = 0;
@@ -1490,7 +1767,7 @@ function startBrowser() {
     let dt = (now - last) / 1000; last = now;
     if (!(dt > 0)) dt = 0; if (dt > 0.1) dt = 0.1;
     clock += dt;
-    if (started && !paused && !editing) {
+    if (started && !paused && !editing && !building) {
       acc += dt;
       while (acc >= C.DT) {
         stepGame(game, sampleInput());
@@ -1505,7 +1782,7 @@ function startBrowser() {
   requestAnimationFrame(frame);
 
   // Handle for the console and for tests.
-  window.OOS = Object.assign({ isStarted: () => started, isEditing: () => editing }, API);
+  window.OOS = Object.assign({ isStarted: () => started, isEditing: () => editing, isBuilding: () => building, isTesting: () => testing }, API);
   Object.defineProperty(window.OOS, 'game', { get: () => game });
 }
 
