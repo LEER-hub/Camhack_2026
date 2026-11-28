@@ -1,0 +1,1 @@
+This is our repository for the 2026 camhacks project where we will begin programming a 2 dimensional game
