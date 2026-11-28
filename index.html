@@ -56,6 +56,9 @@
        Walking frames just walk you, and need ground. No ground, the echo ends.
      - Q plays the frames last-to-first with every step undone, so a fall
        becomes a launch of exactly the same height.
+     - TAB opens the motion editor (on levels that allow it). There the saved
+       recording can be cropped, rotated, mirrored, reversed, sped up or slowed
+       down, like a clip in a video editor. The original take is never lost.
    ===================================================================== */
 
 /* ============================== 1. CONFIG ============================== */
@@ -220,6 +223,53 @@ const LEVELS = [
       return 'Q plays your tape backwards. The dotted lines show where you would go.';
     },
   },
+  {
+    // You may record once. Every move after that is cut from that one take in the motion editor (TAB).
+    name: 'One Take',
+    editor: true,          // TAB opens the motion editor on this level
+    oneTake: true,         // R only works until a tape is saved
+    pinned: true,          // no leaning while a tape pins you under a ceiling
+    checkpoints: [[7, 13], [10, 11], [20, 11], [21, 11], [22, 11], [11, 3], [12, 3], [13, 3]],
+    map: [
+      '##############.........#########',
+      '...#...................####.....',
+      '.P.#............................',
+      '##.#............................',
+      '##.#.......###................F.',
+      '##.#...............#...^^^^^####',
+      '##.#^^^^^^^^^^^^^^^#...#########',
+      '##.#################...#########',
+      '##.#################...#########',
+      '##.#################...#########',
+      '##.####...##########...#########',
+      '##.####................#########',
+      '##.####...##^^^^^^^^############',
+      '##........######################',
+      '#####^^#^^######################',
+      '################################',
+      '################################',
+      '################################',
+    ],
+    hint(g) {
+      const T = CONFIG.TILE, p = g.player, tape = g.tape;
+      const feet = p.y + p.h, mid = p.x + p.w / 2;
+      const at = (row) => p.grounded && Math.abs(feet - row * T) < 1;
+      if (g.won) return '';
+      if (g.rec) return g.rec.frames.length ? 'Recording your one take. It stops when you land.' : 'Armed. Step off the edge and fall.';
+      if (g.echo) return 'A / D to lean  ·  Q or E to cancel';
+      if (!p.grounded) return '';
+      if (!tape) return at(3) ? 'One take only. Stand at the edge, press R, then step off and fall.' : 'No take. Press T, then press R before you fall.';
+      if (tape.raw.length < 30) return 'That take is too short to cut from. Press T and record the whole fall.';
+      if (at(3)) return 'Take kept. Drop down the shaft.';
+      if (at(14) && mid < 5 * T) return 'TAB opens the editor. Rotate the fall into a dash, then crop it short.';
+      if (at(14)) return 'Jump up to the ledge on the right.';
+      if (at(12) && mid < 12 * T) return 'A long gap. TAB: undo the crop (X resets), rotate, then press E.';
+      if (at(12)) return 'Up and left. TAB: no rotation, half speed. From mid-floor, Q and hold A.';
+      if (at(4) && mid < 16 * T) return 'Last cut. TAB: rotate into a dash. Press E and hold D.';
+      if (at(5) && mid > 27 * T) return 'Grab the flag.';
+      return 'TAB to edit your take. The dotted lines show where it would carry you.';
+    },
+  },
 ];
 
 /* ============================= 3. TAPE OPS =============================
@@ -227,8 +277,8 @@ const LEVELS = [
      dx, dy  how far the player moved that tick
      air     true if the player was off the ground at any point in the tick
      yf      which axis moved first (needed so a reversed tape retraces exactly)
-   reverse is wired to Q. speed, overlay and mirror are written and tested,
-   but not bound to keys yet.                                              */
+   reverse is wired to Q. crop, rotate, mirror, reverse and speed are used by
+   the motion editor (TAB). overlay is written and tested, but not used yet. */
 const TapeOps = {
   // Play it backwards: last frame first, every step undone.
   reverse(frames) {
@@ -272,6 +322,23 @@ const TapeOps = {
   // Swap left and right.
   mirror(frames) {
     return frames.map(f => ({ dx: -f.dx, dy: f.dy, air: f.air, yf: f.yf }));
+  },
+  // Turn the whole movement clockwise by k quarter turns: a fall (down) becomes a dash left, then a rise, then a dash right.
+  // A quarter turn makes walking into climbing, so those frames go on rails.
+  rotate(frames, k) {
+    k = ((k % 4) + 4) % 4;
+    if (!k) return frames.slice();
+    const odd = k % 2 === 1;
+    return frames.map(f => {
+      let dx = f.dx, dy = f.dy;
+      for (let i = 0; i < k; i++) { const t = dx; dx = -dy; dy = t; }
+      return { dx: dx + 0, dy: dy + 0, air: f.air || odd, yf: odd ? !f.yf : f.yf };
+    });
+  },
+  // Keep only frames a (included) to b (not included).
+  crop(frames, a, b) {
+    a = Math.max(0, a | 0);
+    return frames.slice(a, Math.max(a, b | 0));
   },
 };
 
@@ -383,6 +450,7 @@ function resetLevel(g) {
   g.stats = { tapes: 0, echoes: 0 };
   g.note = null;       // short message, e.g. "Echoes start from the ground."
   g.flags = {};        // scratch space for level hints
+  g.checkpoint = null; // last checkpoint tile stood on (levels that list checkpoints)
   g.cam = { x: 0, y: 0, px: 0, py: 0, tx: 0, ty: g.level.camBottom - C.VIEW_H, wide: false };
   aimCamera(g);
   g.cam.x = g.cam.px = g.cam.tx; g.cam.y = g.cam.py = g.cam.ty;
@@ -394,7 +462,50 @@ function say(g, text) { g.note = { text, ttl: 120 }; }
 /* ---- recording ---- */
 function isIdle(f) { return Math.abs(f.dx) < 1e-9 && Math.abs(f.dy) < 1e-9; }
 
-function makeTape(frames) {
+/* ---- motion editor ----
+   A tape keeps the original take (raw) and an edit. The frames that E and Q
+   play are worked out from the two, so no edit ever destroys the take.
+   Order: crop, then reverse, mirror, rotate, speed.                       */
+const EDIT_SPEEDS = [0.5, 1, 2];
+const CROP_STEP = 2, CROP_MIN = 4;        // frames
+function newEdit(n) { return { a: 0, b: n, speed: 1, rot: 0, mirror: false, reverse: false }; }
+function isEdited(t) {
+  const e = t.edit;
+  return e.a !== 0 || e.b !== t.raw.length || e.speed !== 1 || e.rot !== 0 || e.mirror || e.reverse;
+}
+function applyEdit(raw, e) {
+  let f = TapeOps.crop(raw, e.a, e.b);
+  if (e.reverse) f = TapeOps.reverse(f);
+  if (e.mirror) f = TapeOps.mirror(f);
+  if (e.rot) f = TapeOps.rotate(f, e.rot);
+  if (e.speed !== 1) f = TapeOps.speed(f, e.speed);
+  return f;
+}
+// One editor action on the saved tape. Returns true if something changed.
+function editTape(g, action) {
+  const t = g.tape;
+  if (!t || !g.level.def.editor || g.echo || g.rec || g.won) return false;
+  const e = Object.assign({}, t.edit), n = t.raw.length, before = JSON.stringify(e);
+  switch (action) {
+    case 'rotate': e.rot = (e.rot + 1) % 4; break;
+    case 'mirror': e.mirror = !e.mirror; break;
+    case 'reverse': e.reverse = !e.reverse; break;
+    case 'faster': e.speed = EDIT_SPEEDS[Math.min(EDIT_SPEEDS.length - 1, EDIT_SPEEDS.indexOf(e.speed) + 1)]; break;
+    case 'slower': e.speed = EDIT_SPEEDS[Math.max(0, EDIT_SPEEDS.indexOf(e.speed) - 1)]; break;
+    case 'inLeft': e.a = Math.max(0, e.a - CROP_STEP); break;
+    case 'inRight': e.a = Math.max(e.a, Math.min(e.b - CROP_MIN, e.a + CROP_STEP)); break;
+    case 'outLeft': e.b = Math.min(e.b, Math.max(e.a + CROP_MIN, e.b - CROP_STEP)); break;
+    case 'outRight': e.b = Math.min(n, e.b + CROP_STEP); break;
+    case 'reset': Object.assign(e, newEdit(n)); break;
+    default: return false;
+  }
+  if (JSON.stringify(e) === before) return false;
+  g.tape = makeTape(t.raw, e);
+  return true;
+}
+
+function makeTape(raw, edit) {
+  const frames = edit ? applyEdit(raw, edit) : raw;
   let x = 0, y = 0, minX = 0, maxX = 0, minY = 0, maxY = 0;
   const pts = [[0, 0]];
   for (const f of frames) {
@@ -404,6 +515,7 @@ function makeTape(frames) {
     pts.push([x, y]);
   }
   return {
+    raw, edit: edit || newEdit(raw.length),
     frames, pts, seconds: frames.length * CONFIG.DT,
     bounds: { minX, maxX, minY, maxY },
     rise: y - minY,        // how high this tape lifts you when played backwards
@@ -412,6 +524,7 @@ function makeTape(frames) {
 
 function toggleRecording(g) {
   if (g.rec) { stopRecording(g, 'manual'); return; }
+  if (g.level.def.oneTake && g.tape) { say(g, 'One take only. TAB to edit it, or T to start again.'); g.events.push({ type: 'deny' }); return; }
   g.rec = { frames: [], sawAir: false };
   g.events.push({ type: 'recStart' });
 }
@@ -504,6 +617,8 @@ function stepPlayer(g, inp) {
     p.coyote = 0; p.jumping = false;
     dx = f.dx + p.vx * dt * C.ECHO_STEER;
     dy = f.dy;
+    // Levels with pinned: true: while the tape is pushing you up into a ceiling you cannot slide along it.
+    if (L.def.pinned && f.dy < 0 && overlapsSolid(L, p.x, p.y + f.dy, p.w, p.h)) dx = f.dx;
     yFirst = !!f.yf;
   } else {
     // Normal physics, plus the echo's walking if this is a walking frame.
@@ -604,12 +719,31 @@ function stepGame(g, inp) {
 
   if (!g.won && touchingSpikes(g)) {
     // Back to the start, but the tape (and the tape / echo counts) survive so one slip does not cost the whole set-up.
-    const at = { x: g.player.x + g.player.w / 2, y: g.player.y + g.player.h }, tape = g.tape, stats = g.stats;
+    const at = { x: g.player.x + g.player.w / 2, y: g.player.y + g.player.h }, tape = g.tape, stats = g.stats, cp = g.checkpoint;
     resetLevel(g);
     g.tape = tape; g.stats = stats;
+    if (cp) {                                   // back to the last checkpoint instead of the very start
+      const T = CONFIG.TILE, q = g.player;
+      q.x = q.px = cp.c * T + (T - q.w) / 2; q.y = q.py = (cp.r + 1) * T - q.h;
+      q.grounded = onGround(g.level, q);
+      g.checkpoint = cp;
+      aimCamera(g);
+      g.cam.x = g.cam.px = g.cam.tx; g.cam.y = g.cam.py = g.cam.ty;
+    }
     g.events.push({ type: 'die', x: at.x, y: at.y });
-    say(g, tape ? 'Spikes. Back to the start, tape kept.' : 'Spikes. Back to the start.');
+    say(g, 'Spikes. Back to the ' + (cp ? 'checkpoint' : 'start') + (tape ? ', tape kept.' : '.'));
     return;
+  }
+
+  // Standing on a checkpoint tile remembers it.
+  const cps = g.level.def.checkpoints;
+  if (cps && !g.won && g.player.grounded && !g.echo) {
+    const T = CONFIG.TILE, q = g.player;
+    const c = Math.floor((q.x + q.w / 2) / T), r = Math.floor((q.y + q.h - 1) / T);
+    for (const cp of cps) if (cp[0] === c && cp[1] === r && !(g.checkpoint && g.checkpoint.c === c && g.checkpoint.r === r)) {
+      g.checkpoint = { c, r };
+      g.events.push({ type: 'checkpoint' });
+    }
   }
 
   if (!g.won && touchingFlag(g)) {
@@ -626,7 +760,7 @@ function stepGame(g, inp) {
   cam.y += (cam.ty - cam.y) * 0.2;
 }
 
-const API = { CONFIG, MAX_FRAMES, LEVELS, TapeOps, parseLevel, moveBody, onGround, overlapsSolid, touchingSpikes, createGame, resetLevel, stepGame, previewEcho, makeTape };
+const API = { CONFIG, MAX_FRAMES, LEVELS, TapeOps, parseLevel, moveBody, onGround, overlapsSolid, touchingSpikes, createGame, resetLevel, stepGame, previewEcho, makeTape, editTape, applyEdit, newEdit, isEdited, EDIT_SPEEDS };
 if (typeof module !== 'undefined' && module.exports) module.exports = API;
 
 /* ============================== 6. BROWSER ============================== */
@@ -678,14 +812,43 @@ function startBrowser() {
     pressed.clear();
     return inp;
   }
+  /* ---------- motion editor (mode 2) ---------- */
+  const EDIT_KEYS = {
+    Digit1: 'inLeft', Digit2: 'inRight', Digit3: 'outLeft', Digit4: 'outRight',
+    KeyR: 'rotate', KeyF: 'mirror', KeyV: 'reverse',
+    KeyW: 'faster', ArrowUp: 'faster', KeyS: 'slower', ArrowDown: 'slower',
+    KeyX: 'reset', Enter: 'done', Escape: 'done',
+  };
+  let editing = false;
+  function closeEditor() { editing = false; down.clear(); pressed.clear(); last = performance.now(); acc = 0; Sfx.play('edit'); }
+  function toggleEditor() {
+    if (editing) { closeEditor(); return; }
+    if (!game.level.def.editor) { say(game, 'No motion editor on this level.'); Sfx.play('deny'); return; }
+    if (!game.tape) { say(game, 'Nothing to edit yet. Press R to record first.'); Sfx.play('deny'); return; }
+    if (game.echo || game.rec || game.won) { Sfx.play('deny'); return; }
+    editing = true; down.clear(); pressed.clear(); Sfx.play('edit');
+  }
+
   function begin() {
     Sfx.wake();
     if (!started) { started = true; last = performance.now(); acc = 0; }
     paused = false;
   }
   window.addEventListener('keydown', (e) => {
+    if (e.metaKey || e.ctrlKey || e.altKey) return;
+    if (e.code === 'Tab') { e.preventDefault(); if (!e.repeat) { begin(); toggleEditor(); } return; }
+    if (editing) {
+      // Motion editor: the game is paused and the keys cut the tape instead.
+      const act = EDIT_KEYS[e.code];
+      if (!act) return;
+      e.preventDefault();
+      if (act === 'done') { if (!e.repeat) closeEditor(); return; }
+      if (e.repeat && !/^(in|out)/.test(act)) return;        // only the crop keys auto-repeat
+      Sfx.play(editTape(game, act) ? 'edit' : 'deny');
+      return;
+    }
     const action = KEYS[e.code];
-    if (!action || e.metaKey || e.ctrlKey || e.altKey) return;
+    if (!action) return;
     e.preventDefault();
     if (e.repeat) return;
     const wasWaiting = !started || paused;
@@ -739,6 +902,8 @@ function startBrowser() {
         case 'fwd': tone(660, clamp(a || 0.4, 0.25, 0.9), 'sawtooth', 200, 0.2); break;
         case 'deny': tone(110, 0.12, 'square', 90, 0.25); break;
         case 'die': tone(300, 0.28, 'sawtooth', 55, 0.3); break;
+        case 'edit': tone(540, 0.05, 'square', 720, 0.16); break;
+        case 'checkpoint': tone(660, 0.09, 'triangle', null, 0.3); tone(990, 0.12, 'triangle', null, 0.3, 0.08); break;
         case 'win': [523, 659, 784, 1047].forEach((fr, i) => tone(fr, 0.18, 'triangle', null, 0.45, i * 0.09)); break;
       }
     }
@@ -774,6 +939,7 @@ function startBrowser() {
         case 'win': Sfx.play('win'); confetti(); break;
         case 'reset': fx.particles.length = 0; fx.ghosts.length = 0; fx.trail.length = 0; fx.squash = 0; break;
         case 'die': Sfx.play('die'); dust(e.x, e.y, 14); dust(cx, feet, 14); break;
+        case 'checkpoint': Sfx.play('checkpoint'); break;
       }
     }
   }
@@ -1034,7 +1200,7 @@ function startBrowser() {
       col = game.echo.kind === 'reverse' ? PAL.rev : PAL.fwd;
       sub = ((game.echo.frames.length - game.echo.i) * C.DT).toFixed(1) + ' s left';
     } else if (game.tape) {
-      label = 'TAPE'; col = PAL.text; sub = game.tape.seconds.toFixed(1) + ' s saved';
+      label = 'TAPE'; col = PAL.text; sub = game.tape.seconds.toFixed(1) + ' s saved' + (isEdited(game.tape) ? '  ·  edited' : '');
     }
     ctx.textAlign = 'left'; ctx.textBaseline = 'alphabetic';
     let lx = x + 16;
@@ -1110,6 +1276,7 @@ function startBrowser() {
       { caps: ['Q'], text: 'reverse', color: PAL.rev, alpha: hasTape ? 1 : 0.4 },
       { caps: ['T'], text: 'restart', color: PAL.text, alpha: 0.9 },
     ];
+    if (game.level.def.editor) items.push({ caps: ['TAB'], text: 'edit', color: PAL.flag, alpha: hasTape ? 1 : 0.4 });
     const gapCap = 4, gapText = 7, gapItem = 20;
     let total = 0;
     for (const it of items) {
@@ -1169,6 +1336,105 @@ function startBrowser() {
     }
   }
 
+  /* ---------- motion editor screen ---------- */
+  function chip(x, y, w, label, value, on) {
+    rr(x, y, w, 38, 10); ctx.fillStyle = on ? 'rgba(255,210,63,0.16)' : PAL.faint; ctx.fill();
+    ctx.strokeStyle = on ? PAL.flag : PAL.line; ctx.lineWidth = 1; ctx.stroke();
+    ctx.textAlign = 'left'; ctx.textBaseline = 'alphabetic';
+    ctx.font = F.ui(10, 700); ctx.fillStyle = PAL.dim; ctx.fillText(label, x + 12, y + 15);
+    ctx.font = F.ui(15, 700); ctx.fillStyle = on ? PAL.flag : PAL.text; ctx.fillText(value, x + 12, y + 31);
+  }
+  function drawEditor() {
+    const t = game.tape, e = t.edit, n = t.raw.length, p = game.player;
+    ctx.fillStyle = 'rgba(8,6,20,0.86)'; ctx.fillRect(0, 0, VW, VH);
+
+    ctx.textAlign = 'left'; ctx.textBaseline = 'alphabetic';
+    ctx.font = F.dot(30); ctx.fillStyle = PAL.text; ctx.fillText('MOTION EDITOR', 40, 56);
+    ctx.font = F.ui(13, 500); ctx.fillStyle = PAL.dim; ctx.fillText('Cut your recording like a clip. The game is paused.', 40, 78);
+
+    // Preview monitor: the edited movement, to scale, with a little you running along it.
+    const mx = 40, my = 94, mw = 600, mh = 286;
+    rr(mx, my, mw, mh, 14); ctx.fillStyle = 'rgba(18,15,42,0.96)'; ctx.fill();
+    ctx.strokeStyle = PAL.line; ctx.lineWidth = 1; ctx.stroke();
+    const b = t.bounds, pts = t.pts;
+    const sc = Math.min((mw - 110) / Math.max(b.maxX - b.minX, 2 * T), (mh - 110) / Math.max(b.maxY - b.minY, 2 * T), 1.5);
+    const ox = mx + mw / 2 - ((b.minX + b.maxX) / 2) * sc, oy = my + mh / 2 - ((b.minY + b.maxY) / 2) * sc;
+    ctx.save();
+    rr(mx, my, mw, mh, 14); ctx.clip();
+    ctx.strokeStyle = 'rgba(246,234,216,0.06)'; ctx.lineWidth = 1;
+    ctx.beginPath();
+    for (let gx = ox % (T * sc); gx < mw; gx += T * sc) { ctx.moveTo(mx + gx, my); ctx.lineTo(mx + gx, my + mh); }
+    for (let gy = (oy - my) % (T * sc); gy < mh; gy += T * sc) { ctx.moveTo(mx, my + gy); ctx.lineTo(mx + mw, my + gy); }
+    ctx.stroke();
+    ctx.strokeStyle = PAL.fwd; ctx.lineWidth = 2.5; ctx.lineJoin = 'round'; ctx.lineCap = 'round';
+    ctx.beginPath();
+    for (let i = 0; i < pts.length; i++) { const qx = ox + pts[i][0] * sc, qy = oy + pts[i][1] * sc; if (i === 0) ctx.moveTo(qx, qy); else ctx.lineTo(qx, qy); }
+    ctx.stroke();
+    ctx.fillStyle = PAL.fwd;                                   // a dot per frame: wide gaps mean fast
+    for (let i = 1; i < pts.length; i++) { ctx.beginPath(); ctx.arc(ox + pts[i][0] * sc, oy + pts[i][1] * sc, 2.2, 0, Math.PI * 2); ctx.fill(); }
+    const w = p.w * sc, h = p.h * sc, endPt = pts[pts.length - 1];
+    ctx.strokeStyle = PAL.fwd; ctx.lineWidth = 1.5; ctx.setLineDash([4, 3]);
+    rr(ox + endPt[0] * sc - w / 2, oy + endPt[1] * sc - h / 2, w, h, 5 * sc); ctx.stroke();
+    ctx.setLineDash([]);
+    ctx.strokeStyle = PAL.text; ctx.lineWidth = 2;
+    ctx.beginPath(); ctx.arc(ox, oy, 7, 0, Math.PI * 2); ctx.stroke();
+    const loop = t.frames.length + 36;
+    const k = reduced ? 0 : Math.min(t.frames.length, Math.floor((clock * 60) % loop));
+    ctx.fillStyle = PAL.ink; rr(ox + pts[k][0] * sc - w / 2 - 1.5, oy + pts[k][1] * sc - h / 2 - 1.5, w + 3, h + 3, 6 * sc); ctx.fill();
+    ctx.fillStyle = PAL.player; rr(ox + pts[k][0] * sc - w / 2, oy + pts[k][1] * sc - h / 2, w, h, 5 * sc); ctx.fill();
+    ctx.restore();
+    ctx.font = F.ui(10, 700); ctx.fillStyle = PAL.dim; ctx.textAlign = 'left';
+    ctx.fillText('PREVIEW  ·  1 square = 1 tile', mx + 14, my + 20);
+    const ex = endPt[0] / T, ey = endPt[1] / T;
+    const says = 'E carries you ' + Math.abs(ex).toFixed(1) + (ex >= 0 ? ' right' : ' left') + ', ' + Math.abs(ey).toFixed(1) + (ey <= 0 ? ' up' : ' down') + ' in ' + t.seconds.toFixed(2) + ' s.   Q plays it backwards.';
+    ctx.font = F.ui(12, 600); ctx.fillStyle = PAL.text; ctx.fillText(says, mx + 14, my + mh - 12);
+
+    // Crop strip: one bar per recorded frame, tall = fast. Bright bars are kept.
+    const bx = 40, by = 404, bw = 600, bh = 44, step = bw / n;
+    ctx.font = F.ui(10, 700); ctx.fillStyle = PAL.dim; ctx.textAlign = 'left';
+    ctx.fillText('CROP  ·  frames ' + e.a + ' to ' + e.b + ' of ' + n, bx, by - 6);
+    rr(bx - 6, by, bw + 12, bh, 8); ctx.fillStyle = 'rgba(18,15,42,0.96)'; ctx.fill(); ctx.strokeStyle = PAL.line; ctx.lineWidth = 1; ctx.stroke();
+    let top = 1;
+    for (const f of t.raw) top = Math.max(top, Math.hypot(f.dx, f.dy));
+    for (let i = 0; i < n; i++) {
+      const v = Math.hypot(t.raw[i].dx, t.raw[i].dy), hh = 4 + (bh - 14) * (v / top);
+      ctx.fillStyle = i >= e.a && i < e.b ? PAL.flag : 'rgba(246,234,216,0.16)';
+      ctx.fillRect(bx + i * step + 0.5, by + bh - 5 - hh, Math.max(1, step - 1.5), hh);
+    }
+    ctx.fillStyle = PAL.text;
+    ctx.fillRect(bx + e.a * step - 1.5, by - 2, 3, bh + 4);
+    ctx.fillRect(bx + e.b * step - 1.5, by - 2, 3, bh + 4);
+
+    // What is switched on.
+    const cy = 466, cw = 141;
+    chip(40, cy, cw, 'SPEED', '×' + e.speed, e.speed !== 1);
+    chip(40 + (cw + 12), cy, cw, 'ROTATE', (e.rot * 90) + '°', e.rot !== 0);
+    chip(40 + (cw + 12) * 2, cy, cw, 'MIRROR', e.mirror ? 'on' : 'off', e.mirror);
+    chip(40 + (cw + 12) * 3, cy, cw, 'REVERSE', e.reverse ? 'on' : 'off', e.reverse);
+
+    // Keys, top right.
+    const rows = [
+      [['1', '2'], 'crop the start'], [['3', '4'], 'crop the end'], [['R'], 'rotate 90°'], [['F'], 'mirror'],
+      [['V'], 'reverse'], [['W', 'S'], 'faster / slower'], [['X'], 'reset every edit'], [['TAB'], 'back to the game'],
+    ];
+    const px = 664, py = 24, pw = 272, ph = 50 + rows.length * 31;
+    rr(px, py, pw, ph, 14); ctx.fillStyle = 'rgba(18,15,42,0.96)'; ctx.fill();
+    ctx.strokeStyle = PAL.line; ctx.lineWidth = 1; ctx.stroke();
+    ctx.font = F.ui(11, 700); ctx.fillStyle = PAL.dim; ctx.textAlign = 'left'; ctx.textBaseline = 'alphabetic';
+    ctx.fillText('EDITOR KEYS', px + 18, py + 28);
+    rows.forEach((row, i) => {
+      const ry = py + 56 + i * 31;
+      let x = px + 18;
+      for (const c of row[0]) { const cwid = capWidth(c); keycap(x + cwid / 2, ry, c, PAL.flag, false, 1); x += cwid + 4; }
+      ctx.font = F.ui(13, 500); ctx.fillStyle = PAL.text; ctx.textAlign = 'left'; ctx.textBaseline = 'middle';
+      ctx.fillText(row[1], px + 92, ry + 0.5);
+    });
+    ctx.textBaseline = 'alphabetic';
+    ctx.font = F.ui(12, 500); ctx.fillStyle = PAL.dim;
+    const tips = ['Rotate turns a fall into a dash.', 'Slow motion gives you longer to lean.', 'Crop to make a move shorter.', 'Your original take is never lost.'];
+    tips.forEach((tip, i) => ctx.fillText(tip, px + 18, py + ph + 28 + i * 20));
+  }
+
   function clearTime() {
     const s = game.clearTicks * C.DT, m = Math.floor(s / 60), r = s - m * 60;
     return m + ':' + (r < 10 ? '0' : '') + r.toFixed(1);
@@ -1212,6 +1478,7 @@ function startBrowser() {
     drawTapeDeck();
     drawHint();
     drawLegend();
+    if (editing && game.tape) drawEditor();
     if (!started) drawCard(C.TITLE, ['Record yourself. Play it back wrong.', 'R records your next 3 seconds.  E replays it.  Q plays it backwards.'], 'Click to start');
     else if (paused) drawCard('PAUSED', ['Click the game to carry on.'], null);
     else if (game.won) drawCard('LEVEL CLEAR', [clearTime() + '   ·   ' + plural(game.stats.tapes, 'tape') + '   ·   ' + plural(game.stats.echoes, 'echo').replace('echos', 'echoes'), LEVELS[game.levelIndex + 1] ? 'ENTER for the next level   ·   T to play again' : 'T to play again'], null);
@@ -1223,7 +1490,7 @@ function startBrowser() {
     let dt = (now - last) / 1000; last = now;
     if (!(dt > 0)) dt = 0; if (dt > 0.1) dt = 0.1;
     clock += dt;
-    if (started && !paused) {
+    if (started && !paused && !editing) {
       acc += dt;
       while (acc >= C.DT) {
         stepGame(game, sampleInput());
@@ -1238,7 +1505,7 @@ function startBrowser() {
   requestAnimationFrame(frame);
 
   // Handle for the console and for tests.
-  window.OOS = Object.assign({ isStarted: () => started }, API);
+  window.OOS = Object.assign({ isStarted: () => started, isEditing: () => editing }, API);
   Object.defineProperty(window.OOS, 'game', { get: () => game });
 }
 

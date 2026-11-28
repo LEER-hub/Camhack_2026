@@ -1,4 +1,4 @@
-// Headless checks for the game logic. Run: node test/logic.test.js
+// Headless checks for the game logic. Run: node test/logic.test.cjs
 'use strict';
 const fs = require('fs');
 const path = require('path');
@@ -423,6 +423,199 @@ console.log('\n17. Level 2 fuzz: random keys for 200,000 ticks, never inside roc
   check('never inside rock, on spikes or NaN', bad === 0, bad + ' bad ticks');
   check('the hint never throws and always fits on one line', hintBad === 0 && longest <= 80, 'longest hint ' + longest + ' characters');
   console.log('  info random play cleared level 2 ' + wins + ' times and hit the spikes ' + deaths + ' times');
+}
+
+/* ---------------- Motion editor and level 3, "One Take" ---------------- */
+const L3 = 2;
+const edit = (g, action, times) => { let ok = true; for (let i = 0; i < (times || 1); i++) ok = G.editTape(g, action) && ok; return ok; };
+const setEdit = (g, e) => { g.tape = G.makeTape(g.tape.raw, Object.assign(G.newEdit(g.tape.raw.length), e)); };
+const put = (g, x, feetY) => { const p = g.player; p.x = p.px = x; p.y = p.py = feetY - p.h; p.vx = 0; p.vy = 0; p.grounded = true; };
+const on3 = (g, row, x0, x1) => g.player.grounded && Math.abs(feet(g) - row * T) < 0.01 && g.player.x + g.player.w > x0 && g.player.x < x1;
+const onStone = (g) => on3(g, 14, 7 * T, 8 * T);
+const onUpperRunway = (g) => on3(g, 12, 10 * T, 12 * T);
+const onPad = (g) => on3(g, 12, 20 * T, 23 * T);
+const onCutSlab = (g) => on3(g, 4, 11 * T, 14 * T);
+// The one take: stand at the edge, R, step off, fall down the shaft.
+function recordTake() {
+  const g = createGame(L3);
+  run(g, { right: true }, 200, (s) => s.player.x + s.player.w >= 2 * T - 1); run(g, null, 20);
+  stepGame(g, inp({ rec: true }));
+  run(g, { right: true }, 12); run(g, null, 300, (s) => !s.rec);
+  return g;
+}
+const fresh = (take) => { const g = createGame(L3); g.tape = take.tape; return g; };
+
+console.log('\n18. Tape edits');
+{
+  const take = recordTake(), raw = take.tape.raw;
+  const sum = (a) => a.reduce((s, f) => ({ x: s.x + f.dx, y: s.y + f.dy }), { x: 0, y: 0 });
+  const s0 = sum(raw);
+  const r4 = TapeOps.rotate(TapeOps.rotate(TapeOps.rotate(TapeOps.rotate(raw, 1), 1), 1), 1);
+  check('four quarter turns give the original movement', r4.every((f, i) => Math.abs(f.dx - raw[i].dx) < 1e-9 && Math.abs(f.dy - raw[i].dy) < 1e-9));
+  const r1 = sum(TapeOps.rotate(raw, 1)), r3 = sum(TapeOps.rotate(raw, 3)), r2 = sum(TapeOps.rotate(raw, 2));
+  check('one quarter turn makes the fall a dash left, three a dash right, two a rise', r1.x < -10 * T && r3.x > 10 * T && r2.y < -10 * T, 'left ' + (-r1.x / T).toFixed(1) + ', right ' + (r3.x / T).toFixed(1) + ', up ' + (-r2.y / T).toFixed(1) + ' tiles');
+  check('a quarter turn puts every frame on rails', TapeOps.rotate(raw, 1).every((f) => f.air));
+  check('crop keeps the chosen frames', TapeOps.crop(raw, 4, 10).length === 6 && TapeOps.crop(raw, 4, 10)[0] === raw[4] && TapeOps.crop(raw, 9, 3).length === 0);
+  check('an unedited tape plays the take itself', take.tape.frames === raw && !G.isEdited(take.tape));
+
+  const g = fresh(take);
+  check('rotate, mirror, reverse, slower and crop all apply', edit(g, 'rotate') && edit(g, 'mirror') && edit(g, 'reverse') && edit(g, 'slower') && edit(g, 'outLeft', 3) && edit(g, 'inRight', 2) && G.isEdited(g.tape));
+  check('slow motion doubles the length of the cropped clip', g.tape.frames.length === 2 * (raw.length - 6 - 4), g.tape.frames.length + ' frames from ' + raw.length);
+  check('edits never touch the take', g.tape.raw === raw && raw.length === take.tape.raw.length);
+  check('speed stops at x0.5 and x2', !edit(g, 'slower') && edit(g, 'faster', 2) && !edit(g, 'faster') && g.tape.edit.speed === 2);
+  for (let i = 0; i < 60; i++) { G.editTape(g, 'inRight'); G.editTape(g, 'outLeft'); }
+  check('crop always leaves a few frames', g.tape.edit.b - g.tape.edit.a >= 4 && g.tape.frames.length >= 1, 'frames ' + g.tape.edit.a + ' to ' + g.tape.edit.b);
+  check('reset brings the take back', edit(g, 'reset') && !G.isEdited(g.tape) && sum(g.tape.frames).y === s0.y);
+  stepGame(g, inp({ rev: true }));
+  check('no editing while an echo plays', !!g.echo && !G.editTape(g, 'rotate'));
+
+  const h = recordFall(true);
+  check('levels 1 and 2 have no editor', !G.editTape(h, 'rotate') && !G.isEdited(h.tape) && !G.editTape(recordDrop(false), 'rotate'));
+}
+
+console.log('\n19. Level 3 sanity and the one-take rule');
+{
+  const def = G.LEVELS[L3];
+  const g0 = createGame(L3);
+  check('level 3 exists, 32 x 18', def.map.length === 18 && def.map.every((r) => r.length === 32));
+  check('player starts on the top-left ledge', on3(g0, 3, 0, 2 * T), 'feet ' + feet(g0));
+  const g = recordTake();
+  check('the take is the whole 11-tile fall and lands at the bottom of the shaft', on3(g, 14, 2 * T, 5 * T) && Math.abs(g.tape.rise - 11 * T) < 0.01, g.tape.raw.length + ' frames');
+  const tape = g.tape;
+  stepGame(g, inp({ rec: true }));
+  check('R is refused once a take is saved', !g.rec && g.tape === tape && g.note !== null);
+  stepGame(g, inp({ restart: true }));
+  stepGame(g, inp({ rec: true }));
+  check('after T you may record again', !!g.rec && g.tape === null);
+}
+
+console.log('\n20. Level 3 intended solution, with the editor actions a player would press');
+for (const walkTo of [96, 104]) {
+  const g = recordTake();
+  const n = g.tape.raw.length;
+  run(g, { right: true }, 200, (s) => s.player.x >= walkTo); run(g, null, 20);
+  // 1. rotate the fall into a dash right and crop it short: lands on the single stone
+  edit(g, 'rotate', 3); edit(g, 'outLeft', 8);
+  stepGame(g, inp({ fwd: true }));
+  const dead1 = runSafe(g, null, 300, (s) => s.player.grounded && !s.echo); run(g, null, 10);
+  check('from x=' + walkTo + ': cropped dash lands on the stone', !dead1 && onStone(g), 'kept ' + g.tape.edit.b + ' of ' + n + ' frames, x ' + g.player.x.toFixed(0));
+  // 2. plain jump up to the ledge
+  stepGame(g, inp({ right: true, jump: true, jumpPressed: true }));
+  runSafe(g, { right: true, jump: true }, 200, (s) => s.player.grounded); run(g, null, 20);
+  check('  jump from the stone to the ledge', onUpperRunway(g), 'x ' + g.player.x.toFixed(0));
+  // 3. undo the crop: the full dash crosses the long gap
+  edit(g, 'reset'); edit(g, 'rotate', 3);
+  stepGame(g, inp({ fwd: true }));
+  const dead3 = runSafe(g, null, 400, (s) => s.player.grounded && !s.echo); run(g, null, 10);
+  check('  full dash crosses the long gap', !dead3 && onPad(g) && !!g.checkpoint, 'x ' + g.player.x.toFixed(0));
+  // 4. un-rotate, half speed, Q + hold A from the middle of the floor: up and over onto the slab
+  edit(g, 'reset'); edit(g, 'slower');
+  run(g, { left: true }, 200, (s) => s.player.x <= 640); run(g, null, 20);
+  stepGame(g, inp({ rev: true, left: true }));
+  const dead4 = runSafe(g, { left: true }, 700, (s) => s.player.grounded && !s.echo); run(g, null, 10);
+  check('  slow-motion launch, leaning left, lands on the slab', !dead4 && onCutSlab(g), 'x ' + g.player.x.toFixed(0));
+  // 5. rotate into a dash again (still slow), E + hold D: under the ceiling, over the spikes, flag
+  edit(g, 'rotate', 3);
+  stepGame(g, inp({ fwd: true, right: true }));
+  const dead5 = runSafe(g, { right: true }, 900, (s) => s.won);
+  check('  last dash reaches the flag', !dead5 && g.won, g.won ? 'cleared at ' + (g.clearTicks * C.DT).toFixed(1) + ' s, ' + g.stats.tapes + ' tape, ' + g.stats.echoes + ' echoes' : 'x ' + g.player.x.toFixed(0) + ' feet ' + feet(g).toFixed(0));
+}
+
+console.log('\n21. Level 3: each cut is needed');
+{
+  const take = recordTake();
+  const tryIt = (x, row, e, keys, hold) => {
+    const g = fresh(take); put(g, x, row * T); if (e) setEdit(g, e);
+    stepGame(g, inp(Object.assign({}, keys, hold)));
+    const dead = runSafe(g, hold, 700, (s) => s.won || (s.player.grounded && !s.echo)); if (!dead) runSafe(g, null, 10);
+    return { g, dead };
+  };
+  // the corridor is one tile high: no jumping the first spikes, and the raw take (a fall) goes nowhere
+  let crossed = 0;
+  for (let x = 62; x <= 130; x += 4) for (const keys of [{ fwd: true }, { rev: true }]) for (const hold of [null, { right: true }, { left: true }]) {
+    const r = tryIt(x, 14, null, keys, hold);
+    if (!r.dead && r.g.player.x > 5 * T) crossed++;
+  }
+  for (let lead = 0; lead <= 40; lead += 4) {
+    const g = fresh(take); put(g, 148 - lead, 14 * T);
+    stepGame(g, inp({ right: true, jump: true, jumpPressed: true }));
+    const dead = runSafe(g, { right: true, jump: true }, 200, (s) => s.player.grounded && s.player.x > 5 * T);
+    if (!dead && g.player.x > 5 * T) crossed++;
+  }
+  check('without an edit nothing gets you past the first spikes', crossed === 0);
+  // an uncropped dash at normal or double speed always overshoots the stone, whatever you lean
+  // (half speed while leaning back the whole way can just make it: two edits and good hands, so it is allowed)
+  let cheats = 0;
+  for (let x = 62; x <= 130; x += 4) for (const speed of [1, 2]) for (const hold of [null, { right: true }, { left: true }]) {
+    const r = tryIt(x, 14, { rot: 3, speed }, { fwd: true }, hold);
+    if (!r.dead && r.g.player.x > 5 * T) cheats++;
+  }
+  check('an uncropped dash at normal or double speed never lands on the stone or beyond', cheats === 0);
+  // the dash kept short for the stone is too short for the long gap
+  let shortCross = 0;
+  for (let x = 284; x <= 356; x += 6) { const r = tryIt(x, 12, { rot: 3, b: take.tape.raw.length - 16 }, { fwd: true }, null); if (!r.dead && onPad(r.g)) shortCross++; }
+  check('the cropped dash cannot cross the long gap', shortCross === 0);
+  // at normal or double speed the launch from the chamber floor never reaches the slab
+  let fastSlab = 0, slowSlab = 0, spots = 0;
+  for (let x = 600; x <= 672; x += 6) {
+    for (const e of [{}, { speed: 2 }, { mirror: true }, { rot: 2 }, { rot: 2, speed: 2 }]) for (const keys of [{ rev: true }, { fwd: true }]) {
+      const r = tryIt(x, 12, e, keys, { left: true });
+      if (!r.dead && onCutSlab(r.g)) fastSlab++;
+    }
+    spots++; const r = tryIt(x, 12, { speed: 0.5 }, { rev: true }, { left: true });
+    if (!r.dead && onCutSlab(r.g)) slowSlab++;
+  }
+  check('only slow motion gives enough time to lean onto the slab', fastSlab === 0 && slowSlab >= spots - 2, 'slow works from ' + slowSlab + ' of ' + spots + ' spots on the floor');
+  // from the chamber you cannot lean right onto the flag ledge
+  let skip = 0;
+  for (let x = 630; x <= 672; x += 6) for (const e of [{}, { speed: 0.5 }, { rot: 2 }, { rot: 2, speed: 0.5 }, { mirror: true, speed: 0.5 }]) for (const keys of [{ rev: true }, { fwd: true }]) {
+    const r = tryIt(x, 12, e, keys, { right: true });
+    if (r.g.won || (!r.dead && r.g.player.x > 23 * T)) skip++;
+  }
+  check('no launch from the chamber reaches the flag side', skip === 0);
+  // the last dash works from most of the slab
+  let wins = 0, tries = 0;
+  for (let x = 314; x <= 416; x += 6) { tries++; const g = fresh(take); put(g, x, 4 * T); setEdit(g, { rot: 3, speed: 0.5 }); stepGame(g, inp({ fwd: true, right: true })); if (!runSafe(g, { right: true }, 900, (s) => s.won) && g.won) wins++; }
+  check('the last dash wins from anywhere on the slab', wins === tries, wins + ' of ' + tries);
+}
+
+console.log('\n22. Level 3 checkpoints');
+{
+  const take = recordTake();
+  const g = fresh(take); put(g, 640, 12 * T);
+  run(g, null, 3);
+  check('standing on the chamber floor sets a checkpoint', !!g.checkpoint && g.checkpoint.r === 11);
+  stepGame(g, inp({ rev: true, left: true }));              // normal speed: falls on the roof spikes
+  const dead = runSafe(g, { left: true }, 700, (s) => s.player.grounded && !s.echo);
+  check('dying sends you back to the checkpoint with the take', dead && onPad(g) && g.tape === take.tape && !!g.checkpoint, 'x ' + g.player.x.toFixed(0));
+  stepGame(g, inp({ restart: true }));
+  check('T goes back to the very start with no take', on3(g, 3, 0, 2 * T) && g.tape === null && g.checkpoint === null);
+  const h = recordDrop(false);
+  runSafe(h, { right: true }, 900);
+  check('level 2 has no checkpoints: death still returns to the start', on2(h, L2_TOP, 0, 3 * T) && h.checkpoint === null);
+}
+
+console.log('\n23. Level 3 fuzz: random keys and random edits for 200,000 ticks');
+{
+  let seed = 4242;
+  const rnd = () => { seed = (seed * 1664525 + 1013904223) >>> 0; return seed / 4294967296; };
+  const acts = ['rotate', 'mirror', 'reverse', 'faster', 'slower', 'inLeft', 'inRight', 'outLeft', 'outRight', 'reset'];
+  const g = createGame(L3);
+  let bad = 0, hintBad = 0, longest = 0, wins = 0, deaths = 0, edits = 0, state = inp();
+  for (let i = 0; i < 200000; i++) {
+    if (i % 7 === 0) state = inp({ left: rnd() < 0.3, right: rnd() < 0.55, jump: rnd() < 0.3 });
+    if (rnd() < 0.02 && G.editTape(g, acts[Math.floor(rnd() * acts.length)])) edits++;
+    stepGame(g, Object.assign({}, state, { jumpPressed: rnd() < 0.05, rec: rnd() < 0.02, fwd: rnd() < 0.01, rev: rnd() < 0.01, restart: rnd() < 0.0003 }));
+    if (died(g)) deaths++;
+    const p = g.player;
+    try { const h = G.LEVELS[L3].hint(g); if (typeof h !== 'string') hintBad++; else longest = Math.max(longest, h.length); } catch (err) { hintBad++; }
+    if (!isFinite(p.x) || !isFinite(p.y) || G.overlapsSolid(g.level, p.x, p.y, p.w, p.h) || G.touchingSpikes(g)) { bad++; if (bad < 4) console.log('    bad position at tick ' + i, p.x, p.y); }
+    if (g.tape && (!g.tape.frames.length || g.tape.frames.some((f) => !isFinite(f.dx) || !isFinite(f.dy)))) bad++;
+    if (g.won) { wins++; stepGame(g, inp({ restart: true })); }
+  }
+  check('never inside rock, on spikes, NaN or an empty tape', bad === 0, bad + ' bad ticks, ' + edits + ' edits applied');
+  check('the hint never throws and always fits on one line', hintBad === 0 && longest <= 80, 'longest hint ' + longest + ' characters');
+  console.log('  info random play cleared level 3 ' + wins + ' times and hit the spikes ' + deaths + ' times');
 }
 
 console.log('\n' + pass + ' passed, ' + fail + ' failed');
