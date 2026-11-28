@@ -1,5 +1,13 @@
 # Integration procedure
 
+## Integration branch result
+
+`integration` starts from `codex-development` commit `630eb6d`. The original prototype from `origin/main` commit `edf5907` is selectively copied to `prototype/index.html`; its test file is copied byte-for-byte to `prototype/test/logic.test.cjs` (extension changed for CommonJS under this ESM project). No source branch is merged, reset or overwritten.
+
+The Phaser game remains at `/`; its header links to the preserved prototype at `/prototype/`. Vite builds both entry points. Their physics/recording semantics remain separate to preserve existing gameplay; no shared interface or dependency changes were needed. Phaser `src/` and `tests/` are unchanged from the saved development branch.
+
+Validation: the focused first-level suite passes 3 tests; the full Phaser suite passes 25; the original prototype suite passes 35, including its complete winning sequence and 200,000-tick collision fuzz check. The same 35 prototype checks pass against the built HTML. `npm run check` includes both suites, typecheck, boundaries and the multi-page production build. Both production routes/assets return HTTP 200; Chrome displays both games and starts the prototype. Full keyboard playthrough verification remains blocked by intermittent native-input automation timeouts; this is not claimed as complete browser end-to-end verification.
+
 One integrator owns shared contracts, the composition root, configuration, dependency changes and this task registry. Feature work proceeds within exclusive directories; [TASKS.md](../TASKS.md) identifies independent work and dependencies.
 
 ## Before development

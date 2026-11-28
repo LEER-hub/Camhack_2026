@@ -7,9 +7,10 @@ Use Node 22.12+ or Node 24 and npm. `npm ci` installs the committed dependency v
 | `npm run typecheck` | Strict TypeScript checks across source/tests/config. |
 | `npm run check:boundaries` | Enforce contracts/core/feature dependency rules. |
 | `npm test` | Run the Vitest suite once. |
+| `npm run test:prototype` | Run the preserved original prototype suite, including the winning route and collision fuzz checks. |
 | `npm run test:watch` | Focused local development feedback. |
 | `npm run build` | Typecheck and produce the Vite production bundle. |
-| `npm run check` | Boundaries, Vitest, then build (which includes typecheck). |
+| `npm run check` | Boundaries, Vitest, original prototype tests, then build (which includes typecheck). |
 
 [GitHub Actions](../.github/workflows/ci.yml) is configured for pushes and pull requests to run `npm ci` and `npm run check` on Node 22 and 24. Check the workflow run for remote results; configuration alone does not establish that CI has passed.
 

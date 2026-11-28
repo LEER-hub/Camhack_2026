@@ -13,9 +13,10 @@
     "typecheck": "tsc --noEmit",
     "check:boundaries": "node scripts/check-boundaries.mjs",
     "test": "vitest run",
+    "test:prototype": "node prototype/test/logic.test.cjs",
     "test:watch": "vitest",
     "build": "npm run typecheck && vite build",
-    "check": "npm run check:boundaries && npm test && npm run build"
+    "check": "npm run check:boundaries && npm test && npm run test:prototype && npm run build"
   },
   "dependencies": {
     "phaser": "3.90.0"
