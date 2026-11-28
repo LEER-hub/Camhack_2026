@@ -1,0 +1,37 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="theme-color" content="#09111d" />
+    <meta name="description" content="A playable movement sandbox for a recording-based puzzle platformer." />
+    <title>Echo — Movement Lab</title>
+  </head>
+  <body>
+    <main class="lab">
+      <header class="masthead">
+        <div class="identity"><span class="brand-mark" aria-hidden="true">e</span><span class="brand">echo<span class="brand-divider">/</span><span class="lab-name">movement lab</span></span></div>
+        <span class="build-label">Hackathon foundation</span>
+      </header>
+      <section class="workspace" aria-labelledby="sandbox-heading">
+        <div class="workspace-header">
+          <div><p class="eyebrow">Playable scaffold</p><h1 id="sandbox-heading">Every move starts here.</h1></div>
+          <button id="reset-game" type="button">Reset sandbox <kbd>R</kbd></button>
+        </div>
+        <div class="game-frame">
+          <div id="game-stage" tabindex="0" role="img" aria-label="Platforming sandbox. Use A and D or arrow keys to move, Space to jump, and R to reset." aria-describedby="controls"></div>
+        </div>
+        <div class="game-footer" id="controls">
+          <div class="controls"><span><kbd>A</kbd><kbd>D</kbd><span class="control-word">or</span><kbd>←</kbd><kbd>→</kbd> move</span><span><kbd>Space</kbd><span class="control-word">/ W / ↑</span> jump</span></div>
+          <span class="keyboard-note">Desktop keyboard required</span>
+        </div>
+      </section>
+      <section class="feature-strip" aria-labelledby="features-heading">
+        <div class="feature-intro"><h2 id="features-heading">Next: make echoes.</h2><p>The movement foundation is live.<br />Recording mechanics are planned.</p></div>
+        <ol id="feature-list" aria-label="Feature development status"></ol>
+      </section>
+      <footer class="page-footer"><span>Phaser 3 · TypeScript · Vite</span><span>Explore the room. Build what comes next.</span></footer>
+    </main>
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>
