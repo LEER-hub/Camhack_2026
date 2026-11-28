@@ -59,3 +59,8 @@ Interactive browser verification remains pending: the computer-use browser acces
 ## First-level implementation verification
 
 `npm run check` passes 25 tests, strict typechecking, module boundaries and the production build. Tests cover recording, playback rates/endpoints, puzzle geometry/completion and two-take capture → timeline seek → overlap platform → reset. Chrome rendered the first room and timeline, including a saved take and scrubbed cursor. Native input automation timed out during keyboard testing; a full victory playthrough, resize and lifecycle smoke checks remain pending. No new dependencies were added.
+
+
+## Primary-game integration validation
+
+On `integration-gameplay`, the unchanged prototype engine runs at `/` and its original assertions run from `test/logic.test.cjs`. All 35 checks pass against source and built HTML, including the winning route. The retained Phaser lab passes all 25 tests. Production routes `/`, `/lab/`, `/prototype/` and assets return HTTP 200. Browser full keyboard completion is still unverified; no new browser claim is made.

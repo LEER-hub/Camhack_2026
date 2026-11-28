@@ -1,3 +1,11 @@
+# Primary game — Out of Sync
+
+The prototype gameplay is now the primary game at `/`, per the integration decision. Its existing engine is reused without changes. A/D move, Space jumps, R records up to three seconds, E replays, Q reverses and T restarts. The first puzzle is solved by recording a fall, walking across the pit and replaying the fall in reverse to climb the far cliff. Recording auto-stops on landing. Tape speed/overlay/mirror operations remain tested engine capabilities, not newly exposed primary-game controls.
+
+The Phaser implementation remains available at `/lab/` with its timeline editor, two ghost tracks, overlap-generated platforms, effects and existing tests. `/prototype/` redirects to the primary game. The two engines retain their established movement semantics; there is no duplicated primary engine or new shared-interface adapter.
+
+The following sections document the retained Echo lab design.
+
 # Echo — game design baseline
 
 ## Concept and scope

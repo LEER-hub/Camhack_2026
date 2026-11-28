@@ -1,5 +1,7 @@
 # Project instructions
 
+Current integration decision: the unchanged Out of Sync prototype engine in root `index.html` is the primary game. Preserve it and `test/logic.test.cjs`. The Phaser timeline game lives at `lab/index.html` and uses the existing `src/` architecture below. `prototype/index.html` is a compatibility redirect. Do not rewrite or combine the engines without a concrete task.
+
 Build a 2D puzzle platformer in Phaser 3, TypeScript and Vite. Its central idea is recording physical movement, reversing or changing its playback speed, and overlaying recordings to produce abilities. The initial milestone is a runnable architectural scaffold with placeholder graphics. Implement later mechanics only through a claimed task.
 
 Read [GAME_DESIGN.md](GAME_DESIGN.md), [TASKS.md](TASKS.md), [the architecture](docs/ARCHITECTURE.md), and [integration procedure](docs/INTEGRATION.md) before changing code. Follow [the testing requirements](docs/TESTING.md).

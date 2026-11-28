@@ -1,10 +1,8 @@
-# Movement puzzle platformer
+# Out of Sync — integrated game
 
-Phaser 3, TypeScript and Vite foundation for our Camhack 2026 game. Players will record physical movements, reverse them, change playback speed and overlay recordings to create abilities.
+The original prototype is the primary game at `/`. Its existing movement, recording, reverse playback, level, effects and audio are reused intact. Move with A/D, jump with Space, record with R, replay with E, reverse with Q and restart with T.
 
-The first room now includes movement recording, two ghost tracks, reverse/speed controls, timeline scrubbing and overlap-generated platforms leading to a gated exit. Generated visuals and integration checks keep the implementation small.
-
-The integrated build also preserves the original **Out of Sync** prototype at `/prototype/`, linked from the main game. Its original source and 35 logic checks remain intact; run them with `npm run test:prototype`. Both games are included in the production build and `npm run check`.
+The Phaser timeline game remains at `/lab/`, linked from the primary game. It retains two takes, speed/reverse controls, scrubbing and overlap platforms. The old `/prototype/` URL redirects to `/`. No shared interface or dependency changes were needed.
 
 ## Run locally
 

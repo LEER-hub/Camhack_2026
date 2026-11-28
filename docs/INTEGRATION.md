@@ -1,5 +1,13 @@
 # Integration procedure
 
+## Primary-game integration (`integration-gameplay`)
+
+The prototype is promoted to `/` by moving its existing HTML, leaving its engine script byte-for-byte unchanged. The original logic test moves to `test/logic.test.cjs` without altering assertions. The Phaser page moves to `/lab/`; all Phaser source, contracts and tests are reused unchanged. `/prototype/` becomes a compatibility redirect. Navigation connects the two builds; no gameplay engine is duplicated. Original branch tips and the previous `integration` branch are preserved. No changes are pushed to main.
+
+Validation after each move: 35 primary-game checks and 3 targeted Phaser integration tests pass. The full gate passes all 25 Phaser tests, all 35 primary-game checks, strict typecheck, boundaries and the three-entry production build. The built primary HTML also passes the complete original suite, including both winning solutions and the 200,000-tick fuzz check. `/`, `/lab/`, `/prototype/` and referenced assets serve successfully. Interactive full keyboard playthrough remains unverified because native-input automation was previously unreliable.
+
+The earlier integration result below records the initial side-by-side routing, superseded by this primary-game decision.
+
 ## Integration branch result
 
 `integration` starts from `codex-development` commit `630eb6d`. The original prototype from `origin/main` commit `edf5907` is selectively copied to `prototype/index.html`; its test file is copied byte-for-byte to `prototype/test/logic.test.cjs` (extension changed for CommonJS under this ESM project). No source branch is merged, reset or overwritten.

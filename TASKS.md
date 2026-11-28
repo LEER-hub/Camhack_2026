@@ -1,5 +1,7 @@
 # Development tasks
 
+Integration decision: Out of Sync is now the primary game at `/`; its existing implementation/tests are retained. The Phaser milestones below describe the preserved `/lab/` game. Current work is isolated on `integration-gameplay`.
+
 ## Current first-level milestone
 
 Implemented and integrated in the shared checkout; older worktrees are idle baseline copies. This wave supersedes the role assignments below.
