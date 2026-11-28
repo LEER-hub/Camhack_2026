@@ -575,6 +575,22 @@ console.log('\n21. Level 3: each cut is needed');
     if (r.g.won || (!r.dead && r.g.player.x > 23 * T)) skip++;
   }
   check('no launch from the chamber reaches the flag side', skip === 0);
+  // the top of the chamber wall is not a way round the slab: a dash from there hits the lip in front of the flag
+  let wallWins = 0, wallLandings = 0;
+  for (let x = 600; x <= 616; x += 2) for (const speed of [0.5, 1, 2]) {
+    const r = tryIt(x, 12, { speed }, { rev: true }, null);
+    if (r.dead || !on3(r.g, 5, 19 * T, 20 * T)) continue;
+    wallLandings++;
+    for (const hold of [null, { right: true }]) for (const sp of [0.5, 1, 2]) {
+      const g = fresh(take); put(g, r.g.player.x, 5 * T); setEdit(g, { rot: 3, speed: sp });
+      stepGame(g, inp(Object.assign({ fwd: true }, hold)));
+      if (!runSafe(g, hold, 900, (s) => s.won || (s.player.grounded && !s.echo)) && g.won) wallWins++;
+    }
+  }
+  check('a dash from the top of the chamber wall never reaches the flag', wallWins === 0, wallLandings + ' ways onto the wall tried');
+  const bad = createGame(L3);
+  bad.tape = G.makeTape(take.tape.raw.slice(0, 20)); put(bad, 100, 14 * T);
+  check('a take that is not the whole fall is called out', /Press T/.test(G.LEVELS[L3].hint(bad)), G.LEVELS[L3].hint(bad));
   // the last dash works from most of the slab
   let wins = 0, tries = 0;
   for (let x = 314; x <= 416; x += 6) { tries++; const g = fresh(take); put(g, x, 4 * T); setEdit(g, { rot: 3, speed: 0.5 }); stepGame(g, inp({ fwd: true, right: true })); if (!runSafe(g, { right: true }, 900, (s) => s.won) && g.won) wins++; }

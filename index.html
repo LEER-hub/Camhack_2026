@@ -236,7 +236,7 @@ const LEVELS = [
       '...#...................####.....',
       '.P.#............................',
       '##.#............................',
-      '##.#.......###................F.',
+      '##.#.......###..............#.F.',
       '##.#...............#...^^^^^####',
       '##.#^^^^^^^^^^^^^^^#...#########',
       '##.#################...#########',
@@ -260,7 +260,7 @@ const LEVELS = [
       if (g.echo) return 'A / D to lean  ·  Q or E to cancel';
       if (!p.grounded) return '';
       if (!tape) return at(3) ? 'One take only. Stand at the edge, press R, then step off and fall.' : 'No take. Press T, then press R before you fall.';
-      if (tape.raw.length < 30) return 'That take is too short to cut from. Press T and record the whole fall.';
+      if (tape.raw.reduce((sum, f) => sum + f.dy, 0) < 10 * T) return 'That take is not the whole fall. Press T and record the drop.';
       if (at(3)) return 'Take kept. Drop down the shaft.';
       if (at(14) && mid < 5 * T) return 'TAB: rotate the fall into a dash right. Crop the end to stop on the stone.';
       if (at(14)) return 'Jump up to the ledge on the right.';
