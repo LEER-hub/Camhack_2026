@@ -1,0 +1,1109 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Out of Sync Platformer</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,500..700&amp;family=Doto:wght@700..900&amp;display=swap" rel="stylesheet">
+<style>
+  :root {
+    /* Layout: one 16:9 canvas, letterboxed in the window. Everything is drawn inside it. */
+    --dusk-deep: #0b0920;
+    --dusk: #120f2a;
+    --rim: #f4c9a4;
+    --cream: #f6ead8;
+    --rec: #ff4d4d;
+    --font-display: "Doto", ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+    --font-body: "Bricolage Grotesque", system-ui, -apple-system, "Segoe UI", sans-serif;
+    color-scheme: dark;
+  }
+  html, body { height: 100%; margin: 0; }
+  body {
+    background: var(--dusk-deep);
+    color: var(--cream);
+    font-family: var(--font-body);
+    display: grid;
+    place-items: center;
+    overflow: hidden;
+  }
+  canvas { display: block; touch-action: none; }
+  canvas:focus-visible { outline: 2px solid var(--rim); outline-offset: -2px; }
+</style>
+</head>
+<body>
+<canvas id="game" tabindex="0" aria-label="Out of Sync, a puzzle platformer">
+  <p>Out of Sync is a keyboard game. A and D move, Space jumps, R records your next three seconds, E replays the recording, Q plays it backwards, T restarts.</p>
+</canvas>
+<script>
+'use strict';
+
+/* =====================================================================
+   OUT OF SYNC  -  prototype, level 1
+   One file, no dependencies. Sections:
+     1. CONFIG     numbers you can tune
+     2. LEVELS     ASCII maps (add a level by adding an entry)
+     3. TAPE OPS   reverse / speed / overlay / mirror
+     4. PHYSICS    tile collisions
+     5. GAME       player, recording, echo playback (no DOM, so it can be tested)
+     6. BROWSER    input, sound, drawing, main loop
+
+   How the tape works
+     - R records how far you moved each tick (1/60 s), for up to 3 seconds.
+     - E / Q play that movement back from wherever you now stand.
+       Airborne frames carry you "on rails": gravity is off, walls still block.
+       Walking frames just walk you, and need ground. No ground, the echo ends.
+     - Q plays the frames last-to-first with every step undone, so a fall
+       becomes a launch of exactly the same height.
+   ===================================================================== */
+
+/* ============================== 1. CONFIG ============================== */
+const CONFIG = {
+  TITLE: 'OUT OF SYNC',          // working title, change me
+
+  TILE: 30,
+  VIEW_W: 960, VIEW_H: 540,
+  DT: 1 / 60,                    // fixed physics step: tapes replay exactly on any screen
+
+  PLAYER_W: 18, PLAYER_H: 26,
+
+  RUN_SPEED: 210,                // px per second
+  GROUND_ACCEL: 2600,
+  GROUND_FRICTION: 3000,
+  AIR_ACCEL: 1700,
+  AIR_FRICTION: 900,
+  GRAVITY: 1700,
+  JUMP_SPEED: 570,               // about 3.2 tiles high
+  JUMP_CUT: 0.45,                // let go of jump early and keep this much upward speed
+  MAX_FALL: 900,
+  COYOTE: 0.08,                  // seconds you can still jump after leaving a ledge
+  JUMP_BUFFER: 0.10,             // seconds a jump press is remembered before landing
+
+  TAPE_SECONDS: 3,
+  AUTOSTOP_ON_LAND: true,        // a recording ends when you land (keeps tapes clean)
+  ECHO_NEEDS_GROUND: true,       // echoes can only start while standing
+  ECHO_STEER: 1.0,               // how much A / D leans you during an echo (0 = none)
+};
+const MAX_FRAMES = Math.round(CONFIG.TAPE_SECONDS / CONFIG.DT);
+
+/* ============================== 2. LEVELS ==============================
+   Legend:   #  rock      .  air      P  player start      F  flag (goal)
+   Every row must be the same length. One character is one tile.          */
+const LEVELS = [
+  {
+    name: 'The Chasm',
+    map: [
+      '................................',
+      '................................',
+      '................................',
+      '................................',
+      '................................',
+      '...P............................',
+      '#########.......................',
+      '#########...................F...',
+      '#########.............##########',
+      '#########.............##########',
+      '#########.............##########',
+      '#########.............##########',
+      '#########.............##########',
+      '#########.............##########',
+      '#########.............##########',
+      '#########.............##########',
+      '################################',
+      '################################',
+    ],
+    // One line of coaching, picked from what the player is doing right now.
+    hint(g) {
+      const T = CONFIG.TILE, p = g.player;
+      const feet = p.y + p.h, mid = p.x + p.w / 2;
+      const inPit = feet > 8 * T + 1;
+      const onFarSide = !inPit && mid > 22 * T;
+      if (mid > 5 * T) g.flags.sawEdge = true;
+      if (g.won) return '';
+      if (g.echo) return 'A / D to lean  ·  Q or E to cancel';
+      if (g.rec) return g.rec.frames.length ? 'Recording. It stops when you land, or press R.' : 'Armed. Recording starts when you move.';
+      if (onFarSide) return 'Grab the flag.';
+      if (!g.tape) {
+        if (inPit) return 'No tape down here. Press T to restart, then press R before you drop.';
+        if (g.flags.sawEdge) return 'Too wide to jump. Press R to record yourself, then drop into the pit.';
+        return 'A / D to move  ·  SPACE to jump  ·  reach the flag';
+      }
+      if (inPit) {
+        if (g.tape.rise < 8 * T + 2) return 'That tape is too short to lift you out. Press T, then record the whole drop.';
+        if (mid > 17 * T) return 'Press Q. Your fall plays backwards. Hold D to lean onto the ledge.';
+        return 'Walk to the far wall, then press Q to play your fall backwards.';
+      }
+      return 'Tape saved. Q plays it backwards, E plays it forwards. The dotted lines show where you would go.';
+    },
+  },
+];
+
+/* ============================= 3. TAPE OPS =============================
+   A tape is a list of frames: { dx, dy, air, yf }
+     dx, dy  how far the player moved that tick
+     air     true if the player was off the ground at any point in the tick
+     yf      which axis moved first (needed so a reversed tape retraces exactly)
+   reverse is wired to Q. speed, overlay and mirror are written and tested,
+   but not bound to keys yet.                                              */
+const TapeOps = {
+  // Play it backwards: last frame first, every step undone.
+  reverse(frames) {
+    const n = frames.length, out = new Array(n);
+    for (let i = 0; i < n; i++) {
+      const f = frames[n - 1 - i];
+      out[i] = { dx: -f.dx, dy: -f.dy, air: f.air, yf: !f.yf };
+    }
+    return out;
+  },
+  // Same path, k times faster (k = 2) or slower (k = 0.5).
+  speed(frames, k) {
+    const n = frames.length;
+    if (!n || !(k > 0)) return [];
+    const X = [0], Y = [0];
+    for (const f of frames) { X.push(X[X.length - 1] + f.dx); Y.push(Y[Y.length - 1] + f.dy); }
+    const at = (A, t) => { const i = Math.min(n - 1, Math.floor(t)); return A[i] + (A[i + 1] - A[i]) * (t - i); };
+    const m = Math.max(1, Math.round(n / k)), out = [];
+    for (let j = 0; j < m; j++) {
+      const t0 = Math.min(n, j * k), t1 = j === m - 1 ? n : Math.min(n, (j + 1) * k);
+      let air = false;
+      for (let i = Math.floor(t0); i < Math.ceil(t1) && i < n; i++) if (frames[i].air) { air = true; break; }
+      out.push({ dx: at(X, t1) - at(X, t0), dy: at(Y, t1) - at(Y, t0), air, yf: frames[Math.min(n - 1, Math.floor(t0))].yf });
+    }
+    return out;
+  },
+  // Two tapes at once: their movements add up.
+  overlay(a, b) {
+    const n = Math.max(a.length, b.length), out = [];
+    for (let i = 0; i < n; i++) {
+      const p = a[i], q = b[i];
+      out.push({
+        dx: (p ? p.dx : 0) + (q ? q.dx : 0),
+        dy: (p ? p.dy : 0) + (q ? q.dy : 0),
+        air: !!((p && p.air) || (q && q.air)),
+        yf: false,
+      });
+    }
+    return out;
+  },
+  // Swap left and right.
+  mirror(frames) {
+    return frames.map(f => ({ dx: -f.dx, dy: f.dy, air: f.air, yf: f.yf }));
+  },
+};
+
+/* ============================== 4. PHYSICS ============================== */
+const EPS = 1e-4;        // bodies are shrunk by this much when testing for overlap
+const MAX_SUBSTEP = 6;   // px. Big moves are split up so nothing tunnels through a tile
+
+function clamp(v, lo, hi) { return v < lo ? lo : v > hi ? hi : v; }
+function approach(v, target, step) {
+  if (v < target) return Math.min(v + step, target);
+  if (v > target) return Math.max(v - step, target);
+  return v;
+}
+
+function parseLevel(def) {
+  const T = CONFIG.TILE, rows = def.map, H = rows.length, W = rows[0].length;
+  let spawn = null, flag = null;
+  const grid = rows.map((row, r) => {
+    if (row.length !== W) throw new Error('Level "' + def.name + '": row ' + r + ' is ' + row.length + ' wide, expected ' + W);
+    const cells = new Uint8Array(W);
+    for (let c = 0; c < W; c++) {
+      const ch = row[c];
+      if (ch === '#') cells[c] = 1;
+      else if (ch === 'P') spawn = { c, r };
+      else if (ch === 'F') flag = { c, r };
+    }
+    return cells;
+  });
+  if (!spawn) throw new Error('Level "' + def.name + '" has no P (player start)');
+  if (!flag) throw new Error('Level "' + def.name + '" has no F (flag)');
+  return {
+    name: def.name, def, W, H, grid, pxW: W * T, pxH: H * T,
+    spawn: { x: spawn.c * T + (T - CONFIG.PLAYER_W) / 2, y: (spawn.r + 1) * T - CONFIG.PLAYER_H },
+    flag: { c: flag.c, r: flag.r, x: flag.c * T, y: (flag.r - 1) * T, w: T, h: 2 * T },
+    // Outside the map: walls at the sides, floor below, open sky above.
+    solid(c, r) {
+      if (c < 0 || c >= W || r >= H) return true;
+      if (r < 0) return false;
+      return grid[r][c] === 1;
+    },
+  };
+}
+
+function overlapsSolid(level, x, y, w, h) {
+  const T = CONFIG.TILE;
+  const c0 = Math.floor((x + EPS) / T), c1 = Math.floor((x + w - EPS) / T);
+  const r0 = Math.floor((y + EPS) / T), r1 = Math.floor((y + h - EPS) / T);
+  for (let r = r0; r <= r1; r++) for (let c = c0; c <= c1; c++) if (level.solid(c, r)) return true;
+  return false;
+}
+
+function onGround(level, b) { return overlapsSolid(level, b.x, b.y + 1, b.w, b.h); }
+
+// Moves a body {x, y, w, h} by (dx, dy), stopping at solid tiles.
+// yFirst picks the axis order. Returns what actually happened.
+function moveBody(level, b, dx, dy, yFirst) {
+  const T = CONFIG.TILE, x0 = b.x, y0 = b.y;
+  const out = { dx: 0, dy: 0, hitX: 0, hitY: 0 };
+  const n = Math.max(1, Math.ceil(Math.max(Math.abs(dx), Math.abs(dy)) / MAX_SUBSTEP));
+  const sx = dx / n, sy = dy / n;
+  for (let i = 0; i < n; i++) {
+    for (let pass = 0; pass < 2; pass++) {
+      const doY = (pass === 0) === !!yFirst;
+      if (doY) {
+        if (sy === 0) continue;
+        b.y += sy;
+        if (overlapsSolid(level, b.x, b.y, b.w, b.h)) {
+          if (sy > 0) { b.y = Math.floor((b.y + b.h - EPS) / T) * T - b.h; out.hitY = 1; }
+          else { b.y = (Math.floor((b.y + EPS) / T) + 1) * T; out.hitY = -1; }
+        }
+      } else {
+        if (sx === 0) continue;
+        b.x += sx;
+        if (overlapsSolid(level, b.x, b.y, b.w, b.h)) {
+          if (sx > 0) { b.x = Math.floor((b.x + b.w - EPS) / T) * T - b.w; out.hitX = 1; }
+          else { b.x = (Math.floor((b.x + EPS) / T) + 1) * T; out.hitX = -1; }
+        }
+      }
+    }
+  }
+  out.dx = b.x - x0; out.dy = b.y - y0;
+  return out;
+}
+
+/* =============================== 5. GAME =============================== */
+const NO_INPUT = { left: false, right: false, jump: false, jumpPressed: false, rec: false, fwd: false, rev: false, restart: false };
+
+function createGame(levelIndex) {
+  const g = { levelIndex, level: parseLevel(LEVELS[levelIndex]), events: [] };
+  resetLevel(g);
+  return g;
+}
+
+function resetLevel(g) {
+  const C = CONFIG, s = g.level.spawn;
+  g.player = {
+    x: s.x, y: s.y, px: s.x, py: s.y, w: C.PLAYER_W, h: C.PLAYER_H,
+    vx: 0, vy: 0, facing: 1, grounded: false, coyote: 0, jumpBuf: 0, jumping: false,
+  };
+  g.player.grounded = onGround(g.level, g.player);
+  g.tape = null;       // the saved recording
+  g.rec = null;        // set while recording
+  g.echo = null;       // set while a tape is playing
+  g.tick = 0;
+  g.won = false; g.clearTicks = 0;
+  g.stats = { tapes: 0, echoes: 0 };
+  g.note = null;       // short message, e.g. "Echoes start from the ground."
+  g.flags = {};        // scratch space for level hints
+  g.cam = { x: 0, y: 0, px: 0, py: 0, tx: 0, ty: g.level.pxH - C.VIEW_H, wide: false };
+  aimCamera(g);
+  g.cam.x = g.cam.px = g.cam.tx; g.cam.y = g.cam.py = g.cam.ty;
+  g.events.push({ type: 'reset' });
+}
+
+function say(g, text) { g.note = { text, ttl: 120 }; }
+
+/* ---- recording ---- */
+function isIdle(f) { return Math.abs(f.dx) < 1e-9 && Math.abs(f.dy) < 1e-9; }
+
+function makeTape(frames) {
+  let x = 0, y = 0, minX = 0, maxX = 0, minY = 0, maxY = 0;
+  const pts = [[0, 0]];
+  for (const f of frames) {
+    x += f.dx; y += f.dy;
+    if (x < minX) minX = x; if (x > maxX) maxX = x;
+    if (y < minY) minY = y; if (y > maxY) maxY = y;
+    pts.push([x, y]);
+  }
+  return {
+    frames, pts, seconds: frames.length * CONFIG.DT,
+    bounds: { minX, maxX, minY, maxY },
+    rise: y - minY,        // how high this tape lifts you when played backwards
+  };
+}
+
+function toggleRecording(g) {
+  if (g.rec) { stopRecording(g, 'manual'); return; }
+  g.rec = { frames: [], sawAir: false };
+  g.events.push({ type: 'recStart' });
+}
+
+function stopRecording(g, why) {
+  const frames = g.rec.frames;
+  g.rec = null;
+  while (frames.length && isIdle(frames[frames.length - 1])) frames.pop();   // drop standing still at the end
+  if (!frames.length) { say(g, 'Nothing recorded.'); g.events.push({ type: 'recCancel' }); return; }
+  g.tape = makeTape(frames);
+  g.stats.tapes++;
+  g.events.push({ type: 'recStop', why });
+}
+
+/* ---- echo playback ---- */
+function startEcho(g, kind) {
+  if (!g.tape) { say(g, 'No tape yet. Press R to record.'); g.events.push({ type: 'deny' }); return false; }
+  if (CONFIG.ECHO_NEEDS_GROUND && !g.player.grounded) { say(g, 'Echoes start from the ground.'); g.events.push({ type: 'deny' }); return false; }
+  const frames = kind === 'reverse' ? TapeOps.reverse(g.tape.frames) : g.tape.frames;
+  g.player.vx = 0;                 // start clean, so hands-off playback matches the dotted preview
+  g.echo = { kind, frames, i: 0 };
+  g.stats.echoes++;
+  g.events.push({ type: 'echoStart', kind, seconds: g.tape.seconds });
+  return true;
+}
+
+function endEcho(g, why) {
+  const p = g.player;
+  p.vy = clamp(p.vy, -CONFIG.MAX_FALL, CONFIG.MAX_FALL);
+  g.echo = null;
+  g.events.push({ type: 'echoEnd', why });
+}
+
+// Where would this tape take you from here, hands off the keys? Used for the dotted lines.
+function previewEcho(g, kind) {
+  if (!g.tape) return null;
+  const C = CONFIG, dt = C.DT, L = g.level, p = g.player;
+  const frames = kind === 'reverse' ? TapeOps.reverse(g.tape.frames) : g.tape.frames;
+  const b = { x: p.x, y: p.y, w: p.w, h: p.h };
+  let grounded = p.grounded, vy = 0, span = 0;
+  const pts = [{ x: b.x + b.w / 2, y: b.y + b.h / 2 }];
+  for (const f of frames) {
+    if (!f.air && !grounded) break;                 // cannot walk on air
+    if (f.air) {
+      moveBody(L, b, f.dx, f.dy, f.yf);
+      vy = f.dy / dt;
+      grounded = onGround(L, b);
+    } else {
+      vy = Math.min(vy + C.GRAVITY * dt, C.MAX_FALL);
+      const m = moveBody(L, b, f.dx, vy * dt, false);
+      if (m.hitY !== 0) vy = 0;
+      grounded = vy >= 0 && onGround(L, b);
+    }
+    span = Math.max(span, Math.abs(b.x - p.x), Math.abs(b.y - p.y));
+    pts.push({ x: b.x + b.w / 2, y: b.y + b.h / 2 });
+  }
+  return { pts, end: { x: b.x, y: b.y }, span };
+}
+
+/* ---- one tick of the player ---- */
+function stepPlayer(g, inp) {
+  const C = CONFIG, dt = C.DT, L = g.level, p = g.player;
+  p.px = p.x; p.py = p.y;
+  const wasGrounded = p.grounded;
+
+  // Left / right is always live, so you can lean while an echo carries you.
+  const dir = (inp.right ? 1 : 0) - (inp.left ? 1 : 0);
+  if (dir !== 0) {
+    p.facing = dir;
+    p.vx = approach(p.vx, dir * C.RUN_SPEED, (wasGrounded ? C.GROUND_ACCEL : C.AIR_ACCEL) * dt);
+  } else {
+    p.vx = approach(p.vx, 0, (wasGrounded ? C.GROUND_FRICTION : C.AIR_FRICTION) * dt);
+  }
+  p.coyote = wasGrounded ? C.COYOTE : Math.max(0, p.coyote - dt);
+  p.jumpBuf = inp.jumpPressed ? C.JUMP_BUFFER : Math.max(0, p.jumpBuf - dt);
+
+  // Which tape frame, if any, drives this tick?
+  let f = null;
+  if (g.echo) {
+    f = g.echo.frames[g.echo.i];
+    if (!f.air && !wasGrounded) { endEcho(g, 'no-ground'); f = null; }   // cannot walk on air
+  }
+  const rails = !!(f && f.air);
+
+  let dx, dy, yFirst = false;
+  if (rails) {
+    // On rails: the tape moves you, gravity is off.
+    p.vy = f.dy / dt;
+    p.coyote = 0; p.jumping = false;
+    dx = f.dx + p.vx * dt * C.ECHO_STEER;
+    dy = f.dy;
+    yFirst = !!f.yf;
+  } else {
+    // Normal physics, plus the echo's walking if this is a walking frame.
+    if (p.jumpBuf > 0 && p.coyote > 0) {
+      p.vy = -C.JUMP_SPEED; p.jumpBuf = 0; p.coyote = 0; p.jumping = true;
+      g.events.push({ type: 'jump' });
+    }
+    if (p.jumping && (p.vy >= 0 || !inp.jump)) {
+      if (p.vy < 0) p.vy *= C.JUMP_CUT;
+      p.jumping = false;
+    }
+    p.vy = Math.min(p.vy + C.GRAVITY * dt, C.MAX_FALL);
+    dx = p.vx * dt + (f ? f.dx : 0);
+    dy = p.vy * dt;
+  }
+
+  const speed = p.vy;
+  const m = moveBody(L, p, dx, dy, yFirst);
+  if (!rails) {
+    if (m.hitX !== 0) p.vx = 0;
+    if (m.hitY !== 0) p.vy = 0;
+  }
+  p.grounded = (rails || p.vy >= 0) && onGround(L, p);
+  if (p.grounded && !wasGrounded) g.events.push({ type: 'land', speed });
+
+  if (g.echo && f) {
+    g.echo.i++;
+    if (g.echo.i >= g.echo.frames.length) endEcho(g, 'done');
+  }
+
+  // Recording: save what actually happened this tick.
+  if (g.rec) {
+    const moved = Math.abs(m.dx) > 1e-9 || Math.abs(m.dy) > 1e-9;
+    if (g.rec.frames.length > 0 || moved) {            // the clock starts with your first move
+      const air = !(wasGrounded && p.grounded);
+      g.rec.frames.push({ dx: m.dx, dy: m.dy, air, yf: yFirst });
+      if (air) g.rec.sawAir = true;
+      if (g.rec.frames.length >= MAX_FRAMES) stopRecording(g, 'full');
+      else if (C.AUTOSTOP_ON_LAND && g.rec.sawAir && p.grounded && !wasGrounded) stopRecording(g, 'landed');
+    }
+  }
+}
+
+/* ---- camera ----
+   Normally it stays put until the player nears an edge of the screen, so an
+   ordinary jump does not move it. While an echo carries you (and until you
+   land) it goes "wide": the player is held near the middle so you can see
+   where you will come down.                                               */
+function aimCamera(g) {
+  const C = CONFIG, L = g.level, p = g.player, cam = g.cam;
+  if (g.echo) cam.wide = true; else if (p.grounded) cam.wide = false;
+  const cx = p.x + p.w / 2, cy = p.y + p.h / 2;
+  const mx = C.VIEW_W * 0.38;
+  const mTop = cam.wide ? C.VIEW_H * 0.42 : 64;
+  const mBot = cam.wide ? C.VIEW_H * 0.45 : C.VIEW_H * 0.25;
+  if (cx < cam.tx + mx) cam.tx = cx - mx;
+  else if (cx > cam.tx + C.VIEW_W - mx) cam.tx = cx - (C.VIEW_W - mx);
+  if (L.pxH <= C.VIEW_H && !cam.wide && p.grounded) cam.ty = L.pxH - C.VIEW_H;   // whole level fits: rest on the full view
+  else if (cy < cam.ty + mTop) cam.ty = cy - mTop;
+  else if (cy > cam.ty + C.VIEW_H - mBot) cam.ty = cy - (C.VIEW_H - mBot);
+  cam.tx = clamp(cam.tx, 0, Math.max(0, L.pxW - C.VIEW_W));
+  cam.ty = Math.min(cam.ty, L.pxH - C.VIEW_H);       // no upper limit: the sky is open
+}
+
+function touchingFlag(g) {
+  const p = g.player, f = g.level.flag;
+  return p.x < f.x + f.w && p.x + p.w > f.x && p.y < f.y + f.h && p.y + p.h > f.y;
+}
+
+/* ---- one tick of the whole game ---- */
+function stepGame(g, inp) {
+  g.events.length = 0;
+  if (inp.restart) { resetLevel(g); return; }
+  g.tick++;
+  if (g.note && --g.note.ttl <= 0) g.note = null;
+
+  if (!g.won) {
+    if (inp.rec) toggleRecording(g);
+    if (inp.fwd || inp.rev) {
+      if (g.echo) endEcho(g, 'cancel');
+      else startEcho(g, inp.rev ? 'reverse' : 'forward');
+    }
+  }
+  stepPlayer(g, g.won ? NO_INPUT : inp);
+
+  if (!g.won && touchingFlag(g)) {
+    g.won = true; g.clearTicks = g.tick;
+    if (g.rec) g.rec = null;
+    if (g.echo) endEcho(g, 'win');
+    g.events.push({ type: 'win' });
+  }
+
+  const cam = g.cam;
+  cam.px = cam.x; cam.py = cam.y;
+  aimCamera(g);
+  cam.x += (cam.tx - cam.x) * 0.16;
+  cam.y += (cam.ty - cam.y) * 0.2;
+}
+
+const API = { CONFIG, MAX_FRAMES, LEVELS, TapeOps, parseLevel, moveBody, onGround, overlapsSolid, createGame, resetLevel, stepGame, previewEcho, makeTape };
+if (typeof module !== 'undefined' && module.exports) module.exports = API;
+
+/* ============================== 6. BROWSER ============================== */
+function startBrowser() {
+  const C = CONFIG, T = C.TILE, VW = C.VIEW_W, VH = C.VIEW_H;
+  const canvas = document.getElementById('game');
+  const ctx = canvas.getContext('2d');
+  const reduced = !!(window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches);
+
+  const PAL = {
+    skyTop: '#120f2a', skyMid: '#2a2052', skyLow: '#57396b',
+    ridgeFar: '#2a1f52', ridgeNear: '#1d1640',
+    rock: '#0d0a1f', rockFace: '#1c1540', rim: '#f4c9a4',
+    player: '#fff1d0', ink: '#120f2a',
+    rec: '#ff4d4d', rev: '#ff78d2', fwd: '#6fe9e4', flag: '#ffd23f',
+    text: '#f6ead8', dim: 'rgba(246,234,216,0.62)', faint: 'rgba(246,234,216,0.10)',
+    panel: 'rgba(16,12,36,0.80)', line: 'rgba(244,201,164,0.24)',
+  };
+  const F = {
+    ui: (size, weight) => (weight || 600) + ' ' + size + 'px "Bricolage Grotesque", system-ui, -apple-system, "Segoe UI", sans-serif',
+    dot: (size) => '900 ' + size + 'px "Doto", ui-monospace, "SF Mono", Menlo, Consolas, monospace',
+  };
+  if (document.fonts && document.fonts.load) {
+    Promise.all([document.fonts.load(F.ui(15, 600)), document.fonts.load(F.ui(12, 500)), document.fonts.load(F.ui(11, 700)), document.fonts.load(F.dot(32))]).catch(() => {});
+  }
+
+  let game = createGame(0);
+  let started = false, paused = false;
+  let viewScale = 1, clock = 0;
+  const fx = { particles: [], ghosts: [], trail: [], squash: 0, deckA: 1, hintA: 1 };
+  let pScreen = { x: 0, y: 0, w: 0, h: 0 };   // where the player is on screen, so the HUD can get out of the way
+
+  /* ---------- input ---------- */
+  const KEYS = {
+    KeyA: 'left', ArrowLeft: 'left', KeyD: 'right', ArrowRight: 'right',
+    Space: 'jump', KeyW: 'jump', ArrowUp: 'jump',
+    KeyR: 'rec', KeyE: 'fwd', KeyQ: 'rev', KeyT: 'restart', KeyM: 'mute', Enter: 'next',
+  };
+  const down = new Set(), pressed = new Set();
+  const held = (action) => { for (const code of down) if (KEYS[code] === action) return true; return false; };
+  function sampleInput() {
+    const inp = {
+      left: held('left'), right: held('right'), jump: held('jump'),
+      jumpPressed: pressed.has('jump'), rec: pressed.has('rec'),
+      fwd: pressed.has('fwd'), rev: pressed.has('rev'), restart: pressed.has('restart'),
+    };
+    pressed.clear();
+    return inp;
+  }
+  function begin() {
+    Sfx.wake();
+    if (!started) { started = true; last = performance.now(); acc = 0; }
+    paused = false;
+  }
+  window.addEventListener('keydown', (e) => {
+    const action = KEYS[e.code];
+    if (!action || e.metaKey || e.ctrlKey || e.altKey) return;
+    e.preventDefault();
+    if (e.repeat) return;
+    const wasWaiting = !started || paused;
+    begin();
+    if (action === 'mute') { Sfx.toggle(); return; }
+    if (action === 'next') { if (game.won && LEVELS[game.levelIndex + 1]) { game = createGame(game.levelIndex + 1); onEvents(game.events); } return; }
+    down.add(e.code);
+    if (!wasWaiting || action === 'left' || action === 'right') pressed.add(action);
+  });
+  window.addEventListener('keyup', (e) => { down.delete(e.code); });
+  window.addEventListener('blur', () => { down.clear(); pressed.clear(); if (started) paused = true; });
+  document.addEventListener('visibilitychange', () => { if (document.hidden && started) { down.clear(); paused = true; } });
+  canvas.addEventListener('pointerdown', () => { canvas.focus(); begin(); });
+
+  /* ---------- sound: tiny synth, no files ---------- */
+  const Sfx = (() => {
+    let ac = null, master = null, muted = false;
+    function wake() {
+      try {
+        if (!ac) {
+          const AC = window.AudioContext || window.webkitAudioContext;
+          if (!AC) return;
+          ac = new AC();
+          master = ac.createGain(); master.gain.value = 0.16; master.connect(ac.destination);
+        }
+        if (ac.state === 'suspended') ac.resume().catch(() => {});
+      } catch (err) { ac = null; }
+    }
+    function tone(freq, dur, type, slideTo, vol, delay) {
+      if (!ac || muted) return;
+      try {
+        const t0 = ac.currentTime + (delay || 0);
+        const osc = ac.createOscillator(), gain = ac.createGain();
+        osc.type = type || 'sine';
+        osc.frequency.setValueAtTime(freq, t0);
+        if (slideTo) osc.frequency.exponentialRampToValueAtTime(slideTo, t0 + dur);
+        gain.gain.setValueAtTime(0.0001, t0);
+        gain.gain.exponentialRampToValueAtTime(vol || 0.5, t0 + 0.012);
+        gain.gain.exponentialRampToValueAtTime(0.0001, t0 + dur);
+        osc.connect(gain); gain.connect(master);
+        osc.start(t0); osc.stop(t0 + dur + 0.03);
+      } catch (err) { /* sound is optional */ }
+    }
+    function play(name, a) {
+      switch (name) {
+        case 'jump': tone(330, 0.13, 'triangle', 560, 0.5); break;
+        case 'land': tone(120, 0.10, 'sine', 60, 0.4 + 0.5 * (a || 0)); break;
+        case 'recStart': tone(880, 0.07, 'square', null, 0.22); tone(880, 0.07, 'square', null, 0.22, 0.11); break;
+        case 'recStop': tone(660, 0.06, 'square', null, 0.22); tone(440, 0.10, 'square', null, 0.22, 0.08); break;
+        case 'rev': tone(150, clamp(a || 0.4, 0.25, 0.9), 'sawtooth', 880, 0.24); break;
+        case 'fwd': tone(660, clamp(a || 0.4, 0.25, 0.9), 'sawtooth', 200, 0.2); break;
+        case 'deny': tone(110, 0.12, 'square', 90, 0.25); break;
+        case 'win': [523, 659, 784, 1047].forEach((fr, i) => tone(fr, 0.18, 'triangle', null, 0.45, i * 0.09)); break;
+      }
+    }
+    return { wake, play, toggle() { muted = !muted; return muted; }, isMuted() { return muted; } };
+  })();
+
+  /* ---------- little effects ---------- */
+  function rand(a, b) { return a + Math.random() * (b - a); }
+  function dust(x, y, n) {
+    if (reduced) return;
+    for (let i = 0; i < n; i++) fx.particles.push({ x: x + rand(-6, 6), y: y - 1, vx: rand(-70, 70), vy: rand(-90, -20), life: 0.35, max: 0.35, size: rand(2, 3.5), color: PAL.text, g: 260 });
+  }
+  function confetti() {
+    if (reduced) return;
+    const f = game.level.flag, cols = [PAL.flag, PAL.rev, PAL.fwd, PAL.player];
+    for (let i = 0; i < 70; i++) fx.particles.push({ x: f.x + T / 2, y: f.y + 10, vx: rand(-220, 220), vy: rand(-420, -120), life: rand(0.8, 1.5), max: 1.5, size: rand(3, 5), color: cols[i % cols.length], g: 620 });
+  }
+  function onEvents(evts) {
+    const p = game.player, cx = p.x + p.w / 2, feet = p.y + p.h;
+    for (const e of evts) {
+      switch (e.type) {
+        case 'jump': Sfx.play('jump'); fx.squash = -0.5; dust(cx, feet, 4); break;
+        case 'land': {
+          const hard = clamp(e.speed / C.MAX_FALL, 0, 1);
+          if (hard > 0.15) { Sfx.play('land', hard); fx.squash = 0.3 + 0.5 * hard; dust(cx, feet, 3 + Math.round(8 * hard)); }
+          break;
+        }
+        case 'recStart': Sfx.play('recStart'); fx.trail.length = 0; break;
+        case 'recStop': Sfx.play('recStop'); break;
+        case 'recCancel': Sfx.play('deny'); break;
+        case 'echoStart': Sfx.play(e.kind === 'reverse' ? 'rev' : 'fwd', e.seconds); break;
+        case 'deny': Sfx.play('deny'); break;
+        case 'win': Sfx.play('win'); confetti(); break;
+        case 'reset': fx.particles.length = 0; fx.ghosts.length = 0; fx.trail.length = 0; fx.squash = 0; break;
+      }
+    }
+  }
+  function afterTick() {
+    const p = game.player;
+    if (game.tick % 2 === 0) {
+      if (game.rec && game.rec.frames.length) fx.trail.push({ x: p.x + p.w / 2, y: p.y + p.h / 2, life: 1 });
+      if (game.echo) fx.ghosts.push({ x: p.x, y: p.y, life: 1, kind: game.echo.kind });
+    }
+  }
+  function updateFx(dt) {
+    fx.squash *= Math.exp(-dt * 13);
+    for (const q of fx.particles) { q.vy += q.g * dt; q.x += q.vx * dt; q.y += q.vy * dt; q.life -= dt; }
+    fx.particles = fx.particles.filter(q => q.life > 0);
+    for (const q of fx.ghosts) q.life -= dt * 2.6;
+    fx.ghosts = fx.ghosts.filter(q => q.life > 0);
+    if (!game.rec) { for (const q of fx.trail) q.life -= dt * 0.9; fx.trail = fx.trail.filter(q => q.life > 0); }
+  }
+
+  /* ---------- drawing helpers ---------- */
+  function rr(x, y, w, h, r) {
+    r = Math.min(r, w / 2, h / 2);
+    ctx.beginPath();
+    ctx.moveTo(x + r, y);
+    ctx.arcTo(x + w, y, x + w, y + h, r);
+    ctx.arcTo(x + w, y + h, x, y + h, r);
+    ctx.arcTo(x, y + h, x, y, r);
+    ctx.arcTo(x, y, x + w, y, r);
+    ctx.closePath();
+  }
+  function lerp(a, b, t) { return a + (b - a) * t; }
+  function hash(c, r) { return (Math.imul(c + 11, 73856093) ^ Math.imul(r + 7, 19349663)) >>> 0; }
+  function keycap(cx, cy, label, color, filled, alpha) {
+    ctx.font = F.ui(11, 700);
+    const w = Math.max(20, ctx.measureText(label).width + 12), h = 20;
+    ctx.globalAlpha = alpha == null ? 1 : alpha;
+    rr(cx - w / 2, cy - h / 2, w, h, 5);
+    if (filled) { ctx.fillStyle = color; ctx.fill(); ctx.fillStyle = PAL.ink; }
+    else { ctx.fillStyle = PAL.faint; ctx.fill(); ctx.strokeStyle = color; ctx.lineWidth = 1; ctx.stroke(); ctx.fillStyle = color; }
+    ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+    ctx.fillText(label, cx, cy + 0.5);
+    ctx.globalAlpha = 1;
+    return w;
+  }
+  function capWidth(label) { ctx.font = F.ui(11, 700); return Math.max(20, ctx.measureText(label).width + 12); }
+
+  const stars = (() => {
+    let s = 7;
+    const rnd = () => { s = (s + 0x6D2B79F5) | 0; let t = Math.imul(s ^ (s >>> 15), 1 | s); t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t; return ((t ^ (t >>> 14)) >>> 0) / 4294967296; };
+    const list = [];
+    for (let i = 0; i < 90; i++) list.push({ x: rnd() * VW, y: rnd() * VH * 0.9, r: rnd() < 0.2 ? 2 : 1.2, a: 0.35 + rnd() * 0.6, f: 0.6 + rnd() * 1.8, ph: rnd() * 6.28 });
+    return list;
+  })();
+
+  /* ---------- world ---------- */
+  function drawSky(camX, camY) {
+    const sky = ctx.createLinearGradient(0, 0, 0, VH);
+    sky.addColorStop(0, PAL.skyTop); sky.addColorStop(0.55, PAL.skyMid); sky.addColorStop(1, PAL.skyLow);
+    ctx.fillStyle = sky; ctx.fillRect(0, 0, VW, VH);
+
+    const gy = VH * 1.02 - camY * 0.2;
+    const glow = ctx.createRadialGradient(VW * 0.5, gy, 20, VW * 0.5, gy, 460);
+    glow.addColorStop(0, 'rgba(236,146,124,0.34)'); glow.addColorStop(1, 'rgba(236,146,124,0)');
+    ctx.fillStyle = glow; ctx.fillRect(0, 0, VW, VH);
+
+    ctx.fillStyle = '#fff6e6';
+    const band = VH * 0.9;
+    for (const s of stars) {
+      let x = (s.x - camX * 0.06) % VW; if (x < 0) x += VW;
+      let y = (s.y - camY * 0.06) % band; if (y < 0) y += band;
+      const tw = reduced ? 1 : 0.7 + 0.3 * Math.sin(clock * s.f + s.ph);
+      ctx.globalAlpha = s.a * tw * (1 - y / band);
+      ctx.fillRect(x, y, s.r, s.r);
+    }
+    ctx.globalAlpha = 1;
+
+    drawRidge(camX, camY, 0.10, VH * 0.56, PAL.ridgeFar, 0.0);
+    drawRidge(camX, camY, 0.20, VH * 0.68, PAL.ridgeNear, 2.3);
+  }
+  function drawRidge(camX, camY, par, base, color, seed) {
+    ctx.fillStyle = color;
+    ctx.beginPath();
+    ctx.moveTo(0, VH);
+    for (let sx = 0; sx <= VW + 16; sx += 16) {
+      const wx = (sx + camX * par) * 0.01;
+      const hgt = 46 * Math.sin(wx * 1.7 + seed) + 24 * Math.sin(wx * 4.1 + seed * 2) + 10 * Math.sin(wx * 9.3 + seed * 3);
+      ctx.lineTo(sx, base - camY * par - hgt);
+    }
+    ctx.lineTo(VW, VH);
+    ctx.closePath(); ctx.fill();
+  }
+
+  function drawTiles(camX, camY) {
+    const L = game.level;
+    const c0 = Math.max(0, Math.floor(camX / T)), c1 = Math.min(L.W - 1, Math.floor((camX + VW) / T));
+    const r0 = Math.max(0, Math.floor(camY / T)), r1 = Math.min(L.H - 1, Math.floor((camY + VH) / T));
+    ctx.fillStyle = PAL.rock;
+    for (let r = r0; r <= r1; r++) {
+      let c = c0;
+      while (c <= c1) {
+        if (!L.grid[r][c]) { c++; continue; }
+        let e = c;
+        while (e + 1 <= c1 && L.grid[r][e + 1]) e++;
+        ctx.fillRect(c * T, r * T, (e - c + 1) * T + 0.5, T + 0.6);
+        c = e + 1;
+      }
+    }
+    for (let r = r0; r <= r1; r++) {
+      for (let c = c0; c <= c1; c++) {
+        if (!L.grid[r][c]) continue;
+        const x = c * T, y = r * T;
+        if (!L.solid(c - 1, r)) { ctx.fillStyle = PAL.rockFace; ctx.fillRect(x, y, 4, T + 0.6); }
+        if (!L.solid(c + 1, r)) { ctx.fillStyle = PAL.rockFace; ctx.fillRect(x + T - 4, y, 4, T + 0.6); }
+        const h = hash(c, r);
+        if (h % 5 === 0) { ctx.fillStyle = 'rgba(244,201,164,0.045)'; ctx.fillRect(x + 4 + (h >>> 4) % 16, y + 8 + (h >>> 9) % 16, 7, 2); }
+        if (!L.solid(c, r - 1)) {
+          ctx.fillStyle = 'rgba(244,201,164,0.13)'; ctx.fillRect(x, y + 3, T + 0.5, 6);
+          ctx.fillStyle = PAL.rim; ctx.fillRect(x, y, T + 0.5, 3);
+        }
+      }
+    }
+  }
+
+  function drawFlag() {
+    const f = game.level.flag, bx = f.c * T + T / 2, by = (f.r + 1) * T, top = by - 54;
+    ctx.fillStyle = 'rgba(255,210,63,0.10)';
+    ctx.beginPath(); ctx.arc(bx + 10, top + 12, 34, 0, Math.PI * 2); ctx.fill();
+    ctx.fillStyle = PAL.text;
+    ctx.fillRect(bx - 1.5, top, 3, 54);
+    ctx.fillRect(bx - 6, by - 3, 12, 3);
+    const w = 26, hgt = 18, n = 6, wave = (t) => (reduced ? 0 : Math.sin(clock * 5 - t * 4) * 2.4 * t);
+    ctx.fillStyle = PAL.flag;
+    ctx.beginPath();
+    ctx.moveTo(bx + 1.5, top + 1);
+    for (let i = 1; i <= n; i++) { const t = i / n; ctx.lineTo(bx + 1.5 + w * t, top + 1 + (hgt / 2) * t + wave(t)); }
+    for (let i = n - 1; i >= 1; i--) { const t = i / n; ctx.lineTo(bx + 1.5 + w * t, top + 1 + hgt - (hgt / 2) * t + wave(t)); }
+    ctx.lineTo(bx + 1.5, top + 1 + hgt);
+    ctx.closePath(); ctx.fill();
+  }
+
+  function drawTrail() {
+    ctx.fillStyle = PAL.rec;
+    for (const q of fx.trail) { ctx.globalAlpha = 0.75 * q.life; ctx.beginPath(); ctx.arc(q.x, q.y, 2, 0, Math.PI * 2); ctx.fill(); }
+    ctx.globalAlpha = 1;
+  }
+
+  function drawPreviews() {
+    const p = game.player;
+    if (!game.tape || game.echo || game.rec || game.won || !p.grounded) return;
+    for (const kind of ['forward', 'reverse']) {
+      const pv = previewEcho(game, kind);
+      if (!pv || pv.span < 12) continue;
+      const col = kind === 'reverse' ? PAL.rev : PAL.fwd, n = pv.pts.length;
+      ctx.fillStyle = col;
+      for (let i = 3; i < n; i += 3) {
+        ctx.globalAlpha = 0.3 + 0.55 * (i / n);
+        ctx.beginPath(); ctx.arc(pv.pts[i].x, pv.pts[i].y, 1.9, 0, Math.PI * 2); ctx.fill();
+      }
+      ctx.globalAlpha = 0.9;
+      ctx.strokeStyle = col; ctx.lineWidth = 1.5; ctx.setLineDash([4, 3]);
+      rr(pv.end.x, pv.end.y, p.w, p.h, 5); ctx.stroke();
+      ctx.setLineDash([]);
+      keycap(pv.end.x + p.w / 2, pv.end.y - 15, kind === 'reverse' ? 'Q' : 'E', col, true);
+    }
+    ctx.globalAlpha = 1;
+  }
+
+  function drawGhosts() {
+    const p = game.player;
+    for (const q of fx.ghosts) {
+      ctx.globalAlpha = 0.34 * q.life;
+      ctx.fillStyle = q.kind === 'reverse' ? PAL.rev : PAL.fwd;
+      rr(q.x, q.y, p.w, p.h, 5); ctx.fill();
+    }
+    ctx.globalAlpha = 1;
+  }
+
+  function drawParticles() {
+    for (const q of fx.particles) {
+      ctx.globalAlpha = clamp(q.life / q.max, 0, 1);
+      ctx.fillStyle = q.color;
+      ctx.fillRect(q.x - q.size / 2, q.y - q.size / 2, q.size, q.size);
+    }
+    ctx.globalAlpha = 1;
+  }
+
+  function drawPlayer(x, y) {
+    const p = game.player, w = p.w, h = p.h;
+    const s = clamp(fx.squash, -0.6, 0.8);
+    const state = game.echo ? game.echo.kind : game.rec ? 'rec' : 'idle';
+    const band = state === 'reverse' ? PAL.rev : state === 'forward' ? PAL.fwd : state === 'rec' ? PAL.rec : '#b8a788';
+    ctx.save();
+    ctx.translate(x + w / 2, y + h);
+    ctx.scale(1 + s * 0.3, 1 - s * 0.3);
+    if (game.echo) { ctx.globalAlpha = 0.28; ctx.fillStyle = band; rr(-w / 2 - 5, -h - 5, w + 10, h + 10, 10); ctx.fill(); ctx.globalAlpha = 1; }
+    ctx.fillStyle = PAL.ink; rr(-w / 2 - 1.5, -h - 1.5, w + 3, h + 3, 6.5); ctx.fill();
+    ctx.fillStyle = PAL.player; rr(-w / 2, -h, w, h, 5); ctx.fill();
+    ctx.fillStyle = band; ctx.fillRect(-w / 2, -9, w, 4);
+    const ex = p.facing * 2.5;
+    ctx.fillStyle = PAL.ink;
+    if (!reduced && (clock % 3.4) < 0.11) { ctx.fillRect(ex - 5, -h + 11, 4, 1.5); ctx.fillRect(ex + 1.5, -h + 11, 4, 1.5); }
+    else { ctx.fillRect(ex - 5, -h + 7.5, 3.5, 6.5); ctx.fillRect(ex + 1.5, -h + 7.5, 3.5, 6.5); }
+    ctx.restore();
+    if (game.rec && (reduced || (clock * 2.4) % 1 < 0.62)) {
+      ctx.fillStyle = PAL.rec;
+      ctx.beginPath(); ctx.arc(x + w / 2, y - 10, 4, 0, Math.PI * 2); ctx.fill();
+    }
+  }
+
+  /* ---------- HUD ---------- */
+  // Panels fade when the player is behind them.
+  function behindPlayer(x, y, w, h) {
+    const q = pScreen, pad = 10;
+    return q.x < x + w + pad && q.x + q.w > x - pad && q.y < y + h + pad && q.y + q.h > y - pad;
+  }
+  function ease(cur, covered) { return cur + ((covered ? 0.16 : 1) - cur) * 0.22; }
+
+  function drawTapeDeck() {
+    const W = 392, H = 56, x = (VW - W) / 2, y = 12;
+    fx.deckA = ease(fx.deckA, behindPlayer(x, y, W, H));
+    ctx.globalAlpha = fx.deckA;
+    rr(x, y, W, H, 12); ctx.fillStyle = PAL.panel; ctx.fill();
+    ctx.strokeStyle = PAL.line; ctx.lineWidth = 1; ctx.stroke();
+
+    let label = 'NO TAPE', col = PAL.dim, sub = 'R to record';
+    if (game.rec) {
+      label = 'REC'; col = PAL.rec;
+      sub = game.rec.frames.length ? (game.rec.frames.length * C.DT).toFixed(1) + ' of ' + C.TAPE_SECONDS + ' s' : 'move to start';
+    } else if (game.echo) {
+      label = game.echo.kind === 'reverse' ? 'REVERSE' : 'REPLAY';
+      col = game.echo.kind === 'reverse' ? PAL.rev : PAL.fwd;
+      sub = ((game.echo.frames.length - game.echo.i) * C.DT).toFixed(1) + ' s left';
+    } else if (game.tape) {
+      label = 'TAPE'; col = PAL.text; sub = game.tape.seconds.toFixed(1) + ' s saved';
+    }
+    ctx.textAlign = 'left'; ctx.textBaseline = 'alphabetic';
+    let lx = x + 16;
+    if (game.rec) {
+      if (reduced || (clock * 2.4) % 1 < 0.62) { ctx.fillStyle = PAL.rec; ctx.beginPath(); ctx.arc(lx + 5, y + 20, 5, 0, Math.PI * 2); ctx.fill(); }
+      lx += 16;
+    }
+    ctx.font = F.ui(16, 700); ctx.fillStyle = col; ctx.fillText(label, lx, y + 26);
+    ctx.font = F.ui(11, 500); ctx.fillStyle = PAL.dim; ctx.fillText(sub, x + 16, y + 43);
+
+    const bx = x + 128, bw = 198, by = y + 20, bh = 10;
+    rr(bx, by, bw, bh, 5); ctx.fillStyle = PAL.faint; ctx.fill();
+    ctx.fillStyle = PAL.dim;
+    for (let s = 0; s <= C.TAPE_SECONDS; s++) ctx.fillRect(bx + (bw * s) / C.TAPE_SECONDS - 0.5, by + bh + 4, 1, 4);
+    const fill = (frames, color) => { const w = Math.max(bh, (bw * Math.min(frames, MAX_FRAMES)) / MAX_FRAMES); rr(bx, by, w, bh, 5); ctx.fillStyle = color; ctx.fill(); return w; };
+    if (game.rec) {
+      if (game.rec.frames.length) fill(game.rec.frames.length, PAL.rec);
+    } else if (game.tape) {
+      const w = fill(game.tape.frames.length, 'rgba(246,234,216,0.5)');
+      if (game.echo) {
+        const t = game.echo.i / game.echo.frames.length;
+        const hx = game.echo.kind === 'reverse' ? bx + w * (1 - t) : bx + w * t;
+        ctx.fillStyle = col; ctx.fillRect(hx - 1.5, by - 4, 3, bh + 8);
+      }
+    }
+    drawGlyph(x + W - 50, y + 8, 40, col);
+    ctx.globalAlpha = 1;
+  }
+
+  // The shape of the recorded movement, drawn small.
+  function drawGlyph(x, y, size, col) {
+    rr(x, y, size, size, 7); ctx.fillStyle = PAL.faint; ctx.fill();
+    let pts = null;
+    if (game.rec && game.rec.frames.length > 1) {
+      pts = [[0, 0]]; let px = 0, py = 0;
+      for (const f of game.rec.frames) { px += f.dx; py += f.dy; pts.push([px, py]); }
+    } else if (game.tape) pts = game.tape.pts;
+    if (!pts) return;
+    let minX = 0, maxX = 0, minY = 0, maxY = 0;
+    for (const q of pts) { if (q[0] < minX) minX = q[0]; if (q[0] > maxX) maxX = q[0]; if (q[1] < minY) minY = q[1]; if (q[1] > maxY) maxY = q[1]; }
+    const pad = 7, s = (size - pad * 2) / Math.max(maxX - minX, maxY - minY, 1);
+    const ox = x + size / 2 - ((minX + maxX) / 2) * s, oy = y + size / 2 - ((minY + maxY) / 2) * s;
+    ctx.strokeStyle = game.rec ? PAL.rec : col; ctx.lineWidth = 1.6; ctx.lineJoin = 'round'; ctx.lineCap = 'round';
+    ctx.beginPath();
+    for (let i = 0; i < pts.length; i++) { const qx = ox + pts[i][0] * s, qy = oy + pts[i][1] * s; if (i === 0) ctx.moveTo(qx, qy); else ctx.lineTo(qx, qy); }
+    ctx.stroke();
+    ctx.fillStyle = PAL.text;
+    ctx.beginPath(); ctx.arc(ox, oy, 2.4, 0, Math.PI * 2); ctx.fill();
+  }
+
+  function drawHint() {
+    const note = game.note;
+    const text = note ? note.text : (game.level.def.hint ? game.level.def.hint(game) : '');
+    if (!text) return;
+    ctx.font = F.ui(15, 600);
+    const w = ctx.measureText(text).width + 34, h = 32, x = (VW - w) / 2, y = 78;
+    fx.hintA = ease(fx.hintA, behindPlayer(x, y, w, h));
+    ctx.globalAlpha = fx.hintA;
+    rr(x, y, w, h, 16); ctx.fillStyle = PAL.panel; ctx.fill();
+    ctx.strokeStyle = note ? PAL.rec : PAL.line; ctx.lineWidth = 1; ctx.stroke();
+    ctx.fillStyle = PAL.text; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+    ctx.fillText(text, VW / 2, y + h / 2 + 1);
+    ctx.globalAlpha = 1;
+  }
+
+  function drawLegend() {
+    const hasTape = !!game.tape;
+    const items = [
+      { caps: ['A', 'D'], text: 'move', color: PAL.text, alpha: 0.9 },
+      { caps: ['SPACE'], text: 'jump', color: PAL.text, alpha: 0.9 },
+      { caps: ['R'], text: 'record', color: game.rec ? PAL.rec : PAL.text, alpha: 0.9, filled: !!game.rec },
+      { caps: ['E'], text: 'replay', color: PAL.fwd, alpha: hasTape ? 1 : 0.4 },
+      { caps: ['Q'], text: 'reverse', color: PAL.rev, alpha: hasTape ? 1 : 0.4 },
+      { caps: ['T'], text: 'restart', color: PAL.text, alpha: 0.9 },
+    ];
+    const gapCap = 4, gapText = 7, gapItem = 20;
+    let total = 0;
+    for (const it of items) {
+      let w = 0;
+      for (const c of it.caps) w += capWidth(c) + gapCap;
+      ctx.font = F.ui(12, 500);
+      it.tw = ctx.measureText(it.text).width;
+      it.w = w - gapCap + gapText + it.tw;
+      total += it.w;
+    }
+    total += gapItem * (items.length - 1);
+    const y = VH - 24;
+    rr((VW - total) / 2 - 16, y - 16, total + 32, 32, 16); ctx.fillStyle = 'rgba(16,12,36,0.84)'; ctx.fill();
+    let x = (VW - total) / 2;
+    for (const it of items) {
+      for (const c of it.caps) { const cw = capWidth(c); keycap(x + cw / 2, y, c, it.color, !!it.filled, it.alpha); x += cw + gapCap; }
+      x += gapText - gapCap;
+      ctx.font = F.ui(12, 500); ctx.fillStyle = PAL.text; ctx.globalAlpha = it.alpha * 0.8;
+      ctx.textAlign = 'left'; ctx.textBaseline = 'middle';
+      ctx.fillText(it.text, x, y + 0.5);
+      ctx.globalAlpha = 1;
+      x += it.tw + gapItem;
+    }
+  }
+
+  function drawCorner() {
+    ctx.textAlign = 'left'; ctx.textBaseline = 'alphabetic';
+    ctx.font = F.ui(12, 700); ctx.fillStyle = PAL.dim;
+    ctx.fillText('LEVEL ' + (game.levelIndex + 1), 20, 30);
+    ctx.font = F.ui(15, 600); ctx.fillStyle = PAL.text;
+    ctx.fillText(game.level.name, 20, 50);
+    ctx.textAlign = 'right';
+    ctx.font = F.ui(12, 500); ctx.fillStyle = PAL.dim;
+    ctx.fillText(Sfx.isMuted() ? 'M  sound off' : 'M  sound on', VW - 20, 30);
+  }
+
+  function drawCard(title, lines, button) {
+    ctx.fillStyle = 'rgba(8,6,20,0.62)'; ctx.fillRect(0, 0, VW, VH);
+    const W = 520, H = 96 + lines.length * 26 + (button ? 62 : 16), x = (VW - W) / 2, y = (VH - H) / 2;
+    rr(x, y, W, H, 18); ctx.fillStyle = 'rgba(18,15,42,0.96)'; ctx.fill();
+    ctx.strokeStyle = PAL.line; ctx.lineWidth = 1; ctx.stroke();
+    ctx.textAlign = 'center'; ctx.textBaseline = 'alphabetic';
+    ctx.font = F.dot(46); ctx.fillStyle = PAL.text;
+    ctx.fillText(title, VW / 2, y + 66);
+    let ty = y + 102;
+    lines.forEach((ln, i) => {
+      ctx.font = i === 0 ? F.ui(17, 600) : F.ui(14, 500);
+      ctx.fillStyle = i === 0 ? PAL.text : PAL.dim;
+      ctx.fillText(ln, VW / 2, ty); ty += 26;
+    });
+    if (button) {
+      ctx.font = F.ui(15, 700);
+      const bw = ctx.measureText(button).width + 40, bh = 36, bx = (VW - bw) / 2, by = y + H - 56;
+      rr(bx, by, bw, bh, 18); ctx.fillStyle = PAL.rim; ctx.fill();
+      ctx.fillStyle = PAL.ink; ctx.textBaseline = 'middle';
+      ctx.fillText(button, VW / 2, by + bh / 2 + 1);
+    }
+  }
+
+  function clearTime() {
+    const s = game.clearTicks * C.DT, m = Math.floor(s / 60), r = s - m * 60;
+    return m + ':' + (r < 10 ? '0' : '') + r.toFixed(1);
+  }
+  function plural(n, word) { return n + ' ' + word + (n === 1 ? '' : 's'); }
+
+  /* ---------- frame ---------- */
+  function resize() {
+    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    const availW = document.documentElement.clientWidth || window.innerWidth;
+    const availH = document.documentElement.clientHeight || window.innerHeight;
+    const s = Math.max(0.2, Math.min(availW / VW, availH / VH));
+    const cssW = Math.floor(VW * s), cssH = Math.floor(VH * s);
+    canvas.style.width = cssW + 'px'; canvas.style.height = cssH + 'px';
+    canvas.width = Math.max(1, Math.round(cssW * dpr));
+    canvas.height = Math.max(1, Math.round(cssH * dpr));
+    viewScale = canvas.width / VW;
+  }
+  window.addEventListener('resize', resize);
+  resize();
+
+  function render(alpha) {
+    const p = game.player, cam = game.cam;
+    const camX = lerp(cam.px, cam.x, alpha), camY = lerp(cam.py, cam.y, alpha);
+    ctx.setTransform(viewScale, 0, 0, viewScale, 0, 0);
+    drawSky(camX, camY);
+    ctx.save();
+    ctx.translate(-camX, -camY);
+    drawTiles(camX, camY);
+    drawFlag();
+    drawTrail();
+    drawPreviews();
+    drawGhosts();
+    drawParticles();
+    const drawX = lerp(p.px, p.x, alpha), drawY = lerp(p.py, p.y, alpha);
+    drawPlayer(drawX, drawY);
+    ctx.restore();
+    pScreen = { x: drawX - camX, y: drawY - camY, w: p.w, h: p.h };
+    drawCorner();
+    drawTapeDeck();
+    drawHint();
+    drawLegend();
+    if (!started) drawCard(C.TITLE, ['Record yourself. Play it back wrong.', 'R records your next 3 seconds.  E replays it.  Q plays it backwards.'], 'Click to start');
+    else if (paused) drawCard('PAUSED', ['Click the game to carry on.'], null);
+    else if (game.won) drawCard('LEVEL CLEAR', [clearTime() + '   ·   ' + plural(game.stats.tapes, 'tape') + '   ·   ' + plural(game.stats.echoes, 'echo').replace('echos', 'echoes'), LEVELS[game.levelIndex + 1] ? 'ENTER for the next level   ·   T to play again' : 'T to play again'], null);
+  }
+
+  let last = performance.now(), acc = 0;
+  function frame(now) {
+    requestAnimationFrame(frame);
+    let dt = (now - last) / 1000; last = now;
+    if (!(dt > 0)) dt = 0; if (dt > 0.1) dt = 0.1;
+    clock += dt;
+    if (started && !paused) {
+      acc += dt;
+      while (acc >= C.DT) {
+        stepGame(game, sampleInput());
+        onEvents(game.events);
+        afterTick();
+        acc -= C.DT;
+      }
+    }
+    updateFx(dt);
+    render(started && !paused ? acc / C.DT : 1);
+  }
+  requestAnimationFrame(frame);
+
+  // Handle for the console and for tests.
+  window.OOS = Object.assign({ isStarted: () => started }, API);
+  Object.defineProperty(window.OOS, 'game', { get: () => game });
+}
+
+if (typeof window !== 'undefined' && typeof document !== 'undefined') {
+  const hot = window.claude && window.claude.hot;
+  if (hot && hot.ready) hot.ready(startBrowser); else startBrowser();
+}
+</script>
+</body>
+</html>
