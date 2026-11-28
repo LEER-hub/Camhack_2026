@@ -1,5 +1,7 @@
 # Development tasks
 
+The product baseline is [GAME_DESIGN.md](GAME_DESIGN.md); shared interfaces remain authoritative for exact data and timing semantics.
+
 The foundation provides the runnable sandbox, shared contracts, explicit planned feature slots, and verification commands. The tasks below are the next development wave; the complete game is intentionally unfinished.
 
 The integrator maintains this file. F01–F04 are assigned roles for the next wave; feature implementation has not started. For another task, message the lead with the task ID and owned paths; the lead records the claim before work begins. Feature agents keep tests/fixtures in their owned directory and send required wiring changes back to the integrator. See [the worktree assignments and setup](docs/WORKTREES.md).

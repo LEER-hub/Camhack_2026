@@ -2,7 +2,7 @@
 
 Build a 2D puzzle platformer in Phaser 3, TypeScript and Vite. Its central idea is recording physical movement, reversing or changing its playback speed, and overlaying recordings to produce abilities. The initial milestone is a runnable architectural scaffold with placeholder graphics. Implement later mechanics only through a claimed task.
 
-Read [TASKS.md](TASKS.md), [the architecture](docs/ARCHITECTURE.md), and [integration procedure](docs/INTEGRATION.md) before changing code. Follow [the testing requirements](docs/TESTING.md).
+Read [GAME_DESIGN.md](GAME_DESIGN.md), [TASKS.md](TASKS.md), [the architecture](docs/ARCHITECTURE.md), and [integration procedure](docs/INTEGRATION.md) before changing code. Follow [the testing requirements](docs/TESTING.md).
 
 ## Ownership and concurrent work
 
@@ -21,7 +21,7 @@ One agent owns each path at a time. The lead/integrator assigns ownership and se
 | `src/features/abilities/**` | Ability agent |
 | Root configuration, `package.json`, lockfile, `scripts/**`, `.github/**` | Integrator |
 | `tests/integration/**` | Integrator: cross-module and lifecycle verification |
-| `AGENTS.md`, `TASKS.md`, `readme.md`, `docs/**` | Integrator or one explicitly assigned documentation agent |
+| `AGENTS.md`, `GAME_DESIGN.md`, `TASKS.md`, `readme.md`, `docs/**` | Integrator or one explicitly assigned documentation agent |
 
 Tests and fixtures belong inside their feature directory. New cross-feature integration tests need an explicitly assigned owner. Never modify another agent's paths, reformat unrelated files, reset their work, or install a dependency without coordinating with the integrator. Report a required cross-boundary change as a proposal with affected consumers. The integrator makes the shared edit and announces it.
 

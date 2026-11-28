@@ -24,6 +24,8 @@ npm run preview     # inspect the production build
 
 ## Work in parallel
 
+Read [the game design baseline](GAME_DESIGN.md) for the concept, current scope and agreed mechanic rules.
+
 Start with [AGENTS.md](AGENTS.md) and claim a task through the lead in [TASKS.md](TASKS.md). Recording, playback, overlay detection and ability rules each own separate directories and can proceed using shared contracts and local fixtures. Level work is an additional independent task. Only the integrator changes shared contracts, configuration, dependencies and scene wiring.
 
 | Path | Purpose |
