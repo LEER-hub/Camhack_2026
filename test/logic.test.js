@@ -764,5 +764,287 @@ console.log('\n27. Level 4 fuzz: random keys for 200,000 ticks');
   console.log('  info random play cleared level 4 ' + wins + ' times, burnt ' + burnt + ' times, hit by missiles ' + shot + ' times');
 }
 
+/* ---------------- Icicles (objects you can replay), ice, level 5 "Cold Snap" ---------------- */
+const L5 = G.LEVELS.findIndex((l) => l.name === 'Cold Snap');
+const ONCE = ['rec', 'rev', 'fwd', 'jumpPressed', 'select', 'pick', 'restart'];
+// Like run(), but also lets go of F / a click after one tick, and stops if the player dies.
+function go(g, o, ticks, until) {
+  for (let i = 0; i < ticks; i++) {
+    stepGame(g, inp(o));
+    if (g.events.some((e) => e.type === 'die')) { g.diedBy = g.events.find((e) => e.type === 'die').by; return i + 1; }
+    if (o) { o = Object.assign({}, o); for (const k of ONCE) delete o[k]; }
+    if (until && until(g)) return i + 1;
+  }
+  return ticks;
+}
+const fallen = (ic) => (ic.tape ? ic.tape.reduce((a, b) => a + b, 0) : 0);
+const inSolid = (g) => G.overlapsSolid(g.level, g.player.x, g.player.y, g.player.w, g.player.h);
+
+console.log('\n28. Icicles');
+{
+  const def = { name: 'icicle test', map: [
+    '##########',
+    '#...i...F#',
+    '#........#',
+    '#........#',
+    '#........#',
+    '#.P......#',
+    '##########',
+  ] };
+  const HOME = T, FLOOR5 = 6 * T;
+  let g = createGame(def), ic = g.icicles[0];
+  check('an icicle starts hanging, two tiles tall, and is solid', g.icicles.length === 1 && ic.state === 'hang' && ic.y === HOME && ic.h === 2 * T && G.overlapsSolid(g.level, 4 * T + 5, T + 5, 5, 5) && !G.overlapsSolid(g.level, 5 * T + 5, T + 5, 5, 5));
+  go(g, null, 120);
+  check('it stays put while nobody walks under it', ic.state === 'hang' && ic.y === HOME);
+  const warn = (go(g, { right: true }, 200, (s) => s.icicles[0].state === 'shake'), go(g, { right: true }, 200, (s) => s.icicles[0].state === 'fall'));
+  check('walking under it sets it off after a short warning', warn === G.ICICLE_SHAKE, warn + ' ticks of shaking');
+  go(g, { right: true }, 200, (s) => s.icicles[0].state === 'rest');
+  check('keep moving and it misses you; it lands flat side up on the floor', !g.diedBy && ic.state === 'rest' && Math.abs(ic.y + ic.h - FLOOR5) < 1e-9, 'top at y=' + ic.y);
+  check('its fall is saved as a tape', Math.abs(fallen(ic) - (FLOOR5 - 2 * T - HOME)) < 1e-9, fallen(ic).toFixed(1) + ' px in ' + ic.tape.length + ' ticks');
+
+  // stop underneath: it lands on you
+  let k = createGame(def);
+  go(k, { right: true }, 200, (s) => s.player.x + s.player.w / 2 >= 4.5 * T);
+  go(k, null, 200, (s) => !!s.diedBy);
+  check('stand under it and it kills you; everything goes back to the start', k.diedBy === 'Icicle' && k.icicles[0].state === 'hang' && k.icicles[0].y === HOME && Math.abs(k.player.x - k.level.spawn.x) < 1e-9, k.diedBy || 'survived');
+
+  // the flat top is a platform
+  go(g, { left: true }, 200, (s) => s.player.x <= ic.x + ic.w + 0.01);     // walk back until it blocks you
+  const blocked = g.player.x;
+  go(g, { left: true }, 20);
+  check('a fallen icicle is solid: you cannot walk through it', Math.abs(g.player.x - (ic.x + ic.w)) < 1e-9 && Math.abs(blocked - g.player.x) < 1e-9 && !inSolid(g), 'stopped at x=' + g.player.x.toFixed(1));
+  go(g, { left: true, jump: true, jumpPressed: true }, 14); go(g, { jump: true }, 80, (s) => s.player.grounded); go(g, null, 3);
+  check('you can stand on a fallen icicle', g.player.grounded && Math.abs(feet(g) - ic.y) < 1e-9 && !inSolid(g), 'feet ' + feet(g).toFixed(1));
+
+  // selecting
+  go(g, { select: true }, 1);
+  const a = g.sel;
+  go(g, { select: true }, 1);
+  const b = g.sel;
+  go(g, { pick: { x: ic.x + 10, y: ic.y + 20 } }, 1);
+  const c = g.sel;
+  go(g, { pick: { x: 40, y: 40 } }, 1);
+  check('F selects the icicle and lets go again; a click picks it too', a === 0 && b === -1 && c === 0 && g.sel === -1, [a, b, c, g.sel].join(' '));
+
+  // Q with nothing selected is still your own tape
+  go(g, { rev: true }, 1);
+  check('with nothing selected Q is still yours, and the icicle does not move', ic.state === 'rest' && g.note && /No tape/.test(g.note.text) && g.stats.objects === 0);
+
+  // ride it up: this room is so low that you get squeezed, and it lets you back down
+  go(g, { select: true }, 1); go(g, { rev: true }, 1);
+  let top = feet(g), carried = 0, bad = 0;
+  for (let i = 0; i < 200; i++) {
+    const before = feet(g);
+    go(g, null, 1);
+    if (feet(g) < before - 1e-9 && g.icicles[0].state === 'echo') carried++;
+    top = Math.min(top, feet(g));
+    if (inSolid(g) || g.diedBy) bad++;
+    if (g.icicles[0].state === 'rest' && g.player.grounded && i > 5) break;
+  }
+  check('Q plays its fall backwards and carries you up', carried > 3 && top < FLOOR5 - 2 * T - 20 && g.stats.objects === 1, 'rode up to feet y=' + top.toFixed(1));
+  check('squeezed against the ceiling, it gives up and sets you down unharmed', bad === 0 && !g.diedBy && ic.state === 'rest' && Math.abs(ic.y + ic.h - FLOOR5) < 1e-9 && Math.abs(feet(g) - ic.y) < 1e-9 && top >= T + g.player.h - 1e-9, bad + ' bad ticks');
+  check('the selection lets go when the move is over', g.sel === -1);
+
+  // nobody on it: it goes all the way home and freezes back on
+  go(g, { right: true }, 60, (s) => s.player.grounded && feet(s) > FLOOR5 - 1);
+  go(g, { right: true }, 30);
+  go(g, { select: true }, 1); go(g, { rev: true }, 1);
+  const ticksUp = go(g, null, 200, (s) => s.icicles[0].state !== 'echo');
+  check('with nobody on it, Q sends it all the way back up and it hangs again', ic.state === 'hang' && ic.y === HOME && ticksUp + 1 === ic.tape.length, (ticksUp + 1) + ' ticks, as long as the fall');
+  go(g, null, 120);
+  check('it does not fall again until you walk under it again', ic.state === 'hang');
+  go(g, { select: true }, 1); go(g, { rev: true }, 1);
+  check('Q on a hanging icicle is refused', ic.state === 'hang' && g.note && /already up/.test(g.note.text));
+  go(g, { fwd: true }, 1);
+  check('E drops a hanging icicle that has fallen before', ic.state === 'fall' && g.stats.objects === 3, ic.state);
+  go(g, null, 200, (s) => s.icicles[0].state === 'rest');
+  check('and it lands in the same place, and lets go', Math.abs(ic.y + ic.h - FLOOR5) < 1e-9 && g.sel === -1);
+
+  // nothing to replay yet
+  k = createGame(def);
+  go(k, { select: true }, 1); go(k, { rev: true }, 1);
+  check('an icicle that has never fallen has nothing to replay', k.icicles[0].state === 'hang' && k.note && /not fallen/.test(k.note.text) && k.stats.objects === 0);
+  check('levels 1 to 4 have no icicles, and F does nothing there', [0, 1, 2, 3].every((i) => { const q = createGame(i); stepGame(q, inp({ select: true })); return q.icicles.length === 0 && q.sel === -1; }));
+}
+
+console.log('\n29. Cracked ice and slippery ice');
+{
+  const def = { name: 'cracked test', map: [
+    '##########',
+    '#...i....#',
+    '#........#',
+    '#.P......#',
+    '####C#####',
+    '#........#',
+    '#........#',
+    '#..F.....#',
+    '##########',
+  ] };
+  const g = createGame(def), ic = g.icicles[0];
+  check('cracked ice is solid to you', G.overlapsSolid(g.level, 4 * T + 5, 4 * T + 5, 5, 5) && g.level.ice[4][4] === 2);
+  go(g, { right: true }, 200, (s) => s.icicles[0].state === 'shake');
+  let smashed = 0;
+  for (let i = 0; i < 300 && ic.state !== 'rest'; i++) { go(g, null, 1); if (g.events.some((e) => e.type === 'iceSmash')) smashed++; }
+  check('a falling icicle smashes through cracked ice and carries on down', smashed === 1 && g.level.grid[4][4] === 0 && Math.abs(ic.y + ic.h - 8 * T) < 1e-9, 'landed with its top at y=' + ic.y);
+  check('the longer fall is the one on its tape', Math.abs(fallen(ic) - (8 * T - 2 * T - T)) < 1e-9, fallen(ic).toFixed(1) + ' px');
+  check('plain rock is not smashed', g.level.grid[8][4] === 1 && g.level.grid[4][3] === 1);
+  go(g, { right: true }, 200, (s) => feet(s) > 4 * T + 1);
+  go(g, null, 200, (s) => s.player.grounded);
+  go(g, { left: true }, 200, (s) => s.won);
+  check('the hole it leaves is a way through', g.won && !g.diedBy);
+  stepGame(g, inp({ restart: true }));
+  check('a restart puts the cracked ice and the icicle back', g.level.grid[4][4] === 1 && g.level.ice[4][4] === 2 && g.icicles[0].state === 'hang' && g.icicles[0].y === T && g.icicles[0].tape === null);
+
+  const slip = { name: 'slip test', map: [
+    '...................F',
+    '.P..................',
+    '#####IIIIIIIIII#####',
+  ] };
+  const stop = (fromX) => { const s = createGame(slip); run(s, { right: true }, 400, (q) => q.player.x >= fromX); const x0 = s.player.x; run(s, null, 300, (q) => q.player.vx === 0); return s.player.x - x0; };
+  const rock = stop(3 * T), ice = stop(7 * T);
+  check('you slide a long way on ice, and stop at once on rock', rock < 12 && ice > 60 && ice < 4 * T, 'rock ' + rock.toFixed(1) + ' px, ice ' + ice.toFixed(1) + ' px');
+  const start = (x) => { const s = createGame(slip); s.player.x = x; run(s, null, 5); run(s, { right: true }, 10); return s.player.vx; };
+  check('ice is slow to get going on', start(8 * T) < start(2 * T) * 0.6, 'after 10 ticks: ' + start(8 * T).toFixed(0) + ' px/s on ice, ' + start(2 * T).toFixed(0) + ' on rock');
+  const s = createGame(slip); s.player.x = 8 * T; run(s, null, 5);
+  check('onIce knows what you are standing on', G.onIce(s.level, s.player) && !G.onIce(createGame(slip).level, createGame(slip).player));
+}
+
+console.log('\n30. Level 5 "Cold Snap"');
+// Plays level 5 the intended way. wait: ticks to dawdle on the lift before pressing F.  drift: hold D while dropping down the hole.
+function playL5(wait, drift, stopAt) {
+  const g = createGame(L5);
+  const [lift, drill, first] = g.icicles;
+  const done = (name) => stopAt === name || !!g.diedBy;
+  go(g, { right: true }, 200, () => first.state === 'rest'); if (done('first')) return g;
+  go(g, { right: true }, 300, () => lift.state !== 'hang');
+  go(g, { left: true }, 8); go(g, null, 200, () => lift.state === 'rest'); if (done('hall')) return g;
+  go(g, { right: true, jump: true, jumpPressed: true }, 80, (s) => s.player.grounded && feet(s) < 12 * T + 1); go(g, null, 3); if (done('onLift')) return g;
+  go(g, null, wait);
+  go(g, { select: true }, 1); go(g, { rev: true, right: true }, 1);
+  go(g, { right: true }, 300, (s) => s.player.grounded && lift.state !== 'echo' && lift.state !== 'fall'); if (done('gallery')) return g;
+  go(g, { right: true }, 300, () => drill.state !== 'hang');
+  go(g, { left: true }, 8); go(g, null, 300, () => drill.state === 'rest'); if (done('hole')) return g;
+  go(g, { rec: true }, 1);
+  go(g, { right: true }, 300, (s) => feet(s) > 6 * T + 1);
+  go(g, drift ? { right: true } : null, 300, (s) => !s.rec); if (done('dropped')) return g;
+  go(g, { right: true }, 300, (s) => s.player.grounded && feet(s) > 16 * T - 1);
+  go(g, { left: true }, 300, (s) => s.player.x < 668);
+  go(g, { right: true }, 300, (s) => s.player.grounded && s.player.x + s.player.w > 25.7 * T);
+  go(g, { right: true, jump: true, jumpPressed: true }, 1); go(g, { right: true, jump: true }, 200, (s) => s.player.grounded);
+  go(g, { right: true }, 60); if (done('wall')) return g;
+  go(g, { rev: true, right: true }, 1);
+  go(g, { right: true }, 500, (s) => s.won);
+  return g;
+}
+{
+  const g0 = createGame(L5);
+  check('level 5 exists: 32 wide, one screen tall, three icicles, a start and a flag', L5 === 4 && G.LEVELS[L5].map.every((r) => r.length === 32) && G.LEVELS[L5].map.length === 18 && g0.icicles.length === 3 && g0.player.grounded);
+  let wins = 0, tries = 0, first = null;
+  for (const wait of [0, 7, 30]) for (const drift of [false, true]) { tries++; const g = playL5(wait, drift); if (g.won && !g.diedBy) { wins++; if (!first) first = g; } }
+  check('the intended route clears it every time', wins === tries, wins + ' of ' + tries + (first ? ', first in ' + (first.clearTicks * C.DT).toFixed(1) + ' s' : ''));
+  check('a clear uses one icicle replay, one tape and one echo of your own', !!first && first.stats.objects === 1 && first.stats.tapes === 1 && first.stats.echoes === 1, first ? JSON.stringify(first.stats) : '');
+
+  // not skippable
+  {
+    const g = playL5(0, false, 'first');
+    check('run under the first icicle and it lands behind you', !g.diedBy && g.icicles[2].state === 'rest' && g.player.x > g.icicles[2].x + T, 'you at x=' + g.player.x.toFixed(0) + ', it at x=' + g.icicles[2].x);
+  }
+  let up = false;
+  let best = Infinity;
+  for (let lead = 0; lead <= 12; lead++) {
+    const g = playL5(0, false, 'onLift');                          // standing on the fallen lift icicle, next to the cliff
+    go(g, { left: true }, lead);
+    let top = feet(g);
+    go(g, { right: true, jump: true, jumpPressed: true }, 1);
+    for (let i = 0; i < 120; i++) { go(g, { right: true, jump: true }, 1); top = Math.min(top, feet(g)); if (g.player.grounded) break; }
+    best = Math.min(best, top); if (g.player.grounded && feet(g) < 6 * T + 1) up = true;
+  }
+  // the cheekiest try: record a jump off the top of the icicle, climb back on, and reverse it
+  let cheek = Infinity, rise = 0;
+  for (let lean = 0; lean <= 30; lean += 3) {
+    const g = playL5(0, false, 'onLift');
+    go(g, { rec: true }, 1);
+    go(g, { left: true, jump: true, jumpPressed: true }, 1); go(g, { left: lean > 0, jump: true }, lean); go(g, { jump: true }, 200, (s) => !s.rec);
+    rise = Math.max(rise, g.tape ? g.tape.rise : 0);
+    go(g, { right: true }, 60); go(g, { left: true }, 6);
+    go(g, { right: true, jump: true, jumpPressed: true }, 80, (s) => s.player.grounded && feet(s) < 12 * T + 1); go(g, null, 3);
+    const onIt = Math.abs(feet(g) - 12 * T) < 1e-9;
+    go(g, { rev: true, right: true }, 1);
+    let top = feet(g);
+    for (let i = 0; i < 200; i++) { go(g, { right: true }, 1); top = Math.min(top, feet(g)); if (g.player.grounded && !g.echo) break; }
+    if (onIt) cheek = Math.min(cheek, top);
+    if (g.player.grounded && feet(g) < 6 * T + 1) up = true;
+  }
+  check('nor by reversing your own best tape from on top of it', !up && cheek > 6 * T && rise > 4 * T, 'a ' + (rise / T).toFixed(1) + ' tile tape gets feet to y=' + cheek.toFixed(0) + ', gallery floor at ' + 6 * T);
+  check('the gallery cannot be reached by jumping off the icicle: it has to lift you', !up && best > 6 * T, 'best jump gets feet to y=' + best.toFixed(0) + ', gallery floor at ' + 6 * T);
+  {
+    const g = playL5(0, false, 'gallery');
+    check('the cracked ice is solid until an icicle breaks it', g.level.ice[6][21] === 2 && G.overlapsSolid(g.level, 21 * T + 5, 6 * T + 5, 5, 5) && feet(g) === 6 * T);
+    const h = playL5(0, false, 'hole');
+    check('the third icicle smashes it and lands at the bottom of the chamber', h.level.grid[6][21] === 0 && Math.abs(h.icicles[1].y + 2 * T - 16 * T) < 1e-9 && Math.abs(fallen(h.icicles[1]) - 11 * T) < 1e-9);
+  }
+  best = Infinity; up = false;
+  for (let lead = 0; lead <= 3; lead++) {                          // any further back and you are in the spikes
+    const g = playL5(0, true, 'wall');
+    go(g, { left: true }, lead);
+    let top = feet(g);
+    go(g, { right: true, jump: true, jumpPressed: true }, 1);
+    for (let i = 0; i < 120; i++) { go(g, { right: true, jump: true }, 1); top = Math.min(top, feet(g)); if (g.player.grounded) break; }
+    best = Math.min(best, top); if (g.won || (g.player.grounded && feet(g) < 9 * T + 1)) up = true;
+  }
+  check('the last wall is too high to jump: it needs your own tape', !up && best > 9 * T, 'best jump gets feet to y=' + best.toFixed(0) + ', flag ledge at ' + 9 * T);
+
+  // the lift is forgiving, and the chamber is not a dead end
+  {
+    const g = playL5(0, false, 'onLift');
+    go(g, { select: true }, 1); go(g, { rev: true }, 1);
+    let bad = 0, top = feet(g);
+    for (let i = 0; i < 300; i++) { go(g, null, 1); top = Math.min(top, feet(g)); if (inSolid(g) || g.diedBy) bad++; }
+    check('ride the lift without stepping off: you bump the roof and come back down unharmed', bad === 0 && g.icicles[0].state === 'rest' && Math.abs(feet(g) - 12 * T) < 1e-9 && top < 5 * T, 'rode up to feet y=' + top.toFixed(0));
+  }
+  {
+    const g = playL5(0, false, 'hole');
+    go(g, { right: true }, 300, (s) => feet(s) > 6 * T + 1); go(g, null, 300, (s) => s.player.grounded);      // dropped in without recording
+    const onIt = Math.abs(feet(g) - 14 * T) < 1e-9;
+    go(g, { select: true }, 1); go(g, { rev: true }, 1);
+    go(g, null, 400, (s) => feet(s) < 8 * T);                       // ride up into the hole, then lean out at the top
+    go(g, { left: true }, 400, (s) => s.player.grounded && s.icicles[1].state !== 'echo' && s.icicles[1].state !== 'fall');
+    check('forgot to record? the icicle lifts you back out of the chamber', onIt && !g.diedBy && Math.abs(feet(g) - 6 * T) < 1e-9 && g.player.x < 21 * T, 'feet y=' + feet(g).toFixed(0) + ' x=' + g.player.x.toFixed(0));
+  }
+  {
+    const g = playL5(0, false, 'dropped');
+    const cp = g.checkpoint;
+    go(g, { right: true }, 400, (s) => !!s.diedBy);                // walk into the spikes
+    check('dying in the chamber puts you back in the gallery with your tape', g.diedBy === 'Spikes' && !!cp && cp.r === 5 && Math.abs(feet(g) - 6 * T) < 1e-9 && !!g.tape && g.tape.rise > 7 * T, 'checkpoint ' + JSON.stringify(cp));
+  }
+}
+
+console.log('\n31. Level 5 fuzz: random keys and clicks for 300,000 ticks');
+{
+  let seed = 4242;
+  const rnd = () => { seed = (seed * 1664525 + 1013904223) >>> 0; return seed / 4294967296; };
+  const g = createGame(L5);
+  let bad = 0, hintBad = 0, wins = 0, deaths = 0, replays = 0, state = inp();
+  for (let i = 0; i < 300000; i++) {
+    if (i % 7 === 0) state = inp({ left: rnd() < 0.3, right: rnd() < 0.55, jump: rnd() < 0.3 });
+    const ic = g.icicles[Math.floor(rnd() * 3)];
+    const before = g.stats.objects;
+    stepGame(g, Object.assign({}, state, {
+      jumpPressed: rnd() < 0.05, rec: rnd() < 0.01, fwd: rnd() < 0.01, rev: rnd() < 0.015, restart: rnd() < 0.00005,
+      select: rnd() < 0.02, pick: rnd() < 0.005 ? { x: ic.x + 15, y: ic.y + 30 } : null,
+    }));
+    if (g.stats.objects > before) replays++;
+    const died = g.events.some((e) => e.type === 'die'); if (died) deaths++;
+    const p = g.player;
+    try { if (typeof G.LEVELS[L5].hint(g) !== 'string') hintBad++; } catch (err) { hintBad++; }
+    if (!isFinite(p.x) || !isFinite(p.y) || inSolid(g) || G.hazardHit(g)) bad++;
+    for (const q of g.icicles) if (!isFinite(q.y) || q.x !== Math.round(q.x / T) * T || G.overlapsSolid(g.level, q.x, q.y, q.w, q.h, q) || q.y < q.home - 1e-6) bad++;
+    if (g.sel < -1 || g.sel >= g.icicles.length) bad++;
+    if (g.won) { wins++; stepGame(g, inp({ restart: true })); }
+  }
+  check('never inside rock or an icicle, icicles never inside rock or each other, no NaN, hint never throws', bad === 0 && hintBad === 0, bad + ' bad ticks, ' + hintBad + ' bad hints');
+  console.log('  info random play: ' + replays + ' icicle replays, ' + deaths + ' deaths, cleared level 5 ' + wins + ' times');
+}
+
 console.log('\n' + pass + ' passed, ' + fail + ' failed');
 process.exit(fail ? 1 : 0);

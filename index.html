@@ -40,13 +40,13 @@
 'use strict';
 
 /* =====================================================================
-   OUT OF SYNC  -  prototype, level 1
+   OUT OF SYNC
    One file, no dependencies. Sections:
      1. CONFIG     numbers you can tune
      2. LEVELS     ASCII maps (add a level by adding an entry)
      3. TAPE OPS   reverse / speed / overlay / mirror
      4. PHYSICS    tile collisions
-     5. GAME       player, recording, echo playback (no DOM, so it can be tested)
+     5. GAME       player, recording, echo playback, icicles (no DOM, so it can be tested)
      6. BROWSER    input, sound, drawing, main loop
 
    How the tape works
@@ -59,6 +59,9 @@
      - TAB opens the motion editor (on levels that allow it). There the saved
        recording can be cropped, rotated, sped up or slowed down, like a clip
        in a video editor. The original take is never lost.
+     - Objects have tapes too. An icicle records its own fall. Select it with F
+       (or a click) and Q plays that fall backwards: it rises, flat side up, and
+       carries you with it. E drops it again.
    ===================================================================== */
 
 /* ============================== 1. CONFIG ============================== */
@@ -83,6 +86,9 @@ const CONFIG = {
   COYOTE: 0.08,                  // seconds you can still jump after leaving a ledge
   JUMP_BUFFER: 0.10,             // seconds a jump press is remembered before landing
 
+  ICE_ACCEL: 650,                // slippery ice: slow to get going ...
+  ICE_FRICTION: 260,             // ... and slow to stop
+
   TAPE_SECONDS: 3,
   AUTOSTOP_ON_LAND: true,        // a recording ends when you land (keeps tapes clean)
   ECHO_NEEDS_GROUND: true,       // echoes can only start while standing
@@ -94,6 +100,8 @@ const MAX_FRAMES = Math.round(CONFIG.TAPE_SECONDS / CONFIG.DT);
    Legend:   #  rock      .  air      P  player start      F  flag (goal)
              ^  spikes (touch them and the level restarts)
              h  fireball that patrols left and right      v  fireball that patrols up and down
+             i  icicle, two tiles tall, hanging from the rock above (see "icicles" in section 5)
+             I  slippery ice      C  cracked ice (a falling icicle smashes through it)
    Every row must be the same length. One character is one tile.          */
 const LEVELS = [
   {
@@ -308,6 +316,66 @@ const LEVELS = [
       return mid > 17 * T ? 'Pick your moment. Press Q and hold D.' : 'Jump the fireball on the floor. Head for the far wall.';
     },
   },
+  {
+    // Ice cave. Icicles fall when you walk under them, and each one remembers its fall.
+    // F selects an icicle; then Q sends it back up (a lift) and E drops it again.
+    // Route: run under the first icicle. Let the second one land, stand on it, F then Q, and ride
+    // it up to the gallery. The third smashes the cracked ice: press R and drop down the hole,
+    // jump the spikes off the slippery ice, then Q your own fall to climb to the flag.
+    // The gallery is 6 tiles above a fallen icicle. The best tape you can make down here (a jump
+    // off an icicle) rises 5.2 tiles, so the lift is the only way up.
+    name: 'Cold Snap',
+    theme: 'ice',
+    hud: { deckY: 3, hintY: 61, hintH: 28 },      // keep the panels on the rock at the top, clear of the icicles
+    checkpoints: [[12, 13], [13, 13], [18, 5], [19, 5], [20, 5]],
+    map: [
+      '################################',
+      '################################',
+      '################################',
+      '###########......i...i..########',
+      '###########.............########',
+      '###########.............########',
+      '###########.......###C##########',
+      '###########.......#............#',
+      '###########.......#...........F#',
+      '#.....i...........#..........###',
+      '#.................#..........###',
+      '#.................#..........###',
+      '#.................#..........###',
+      '#.P...............#..........###',
+      '###################..........###',
+      '###################.......^^.###',
+      '########################IIII####',
+      '################################',
+    ],
+    hint(g) {
+      const T = CONFIG.TILE, p = g.player, tape = g.tape;
+      const feet = p.y + p.h, mid = p.x + p.w / 2;
+      const [lift, drill, first] = g.icicles, picked = g.icicles[g.sel];
+      const on = (ic) => p.grounded && Math.abs(feet - ic.y) < 1 && mid > ic.x - 9 && mid < ic.x + ic.w + 9;
+      const climbs = !!tape && tape.rise > 7 * T + 6;            // enough tape for the last wall
+      if (g.won) return '';
+      if (g.echo) return 'A / D to lean  ·  Q or E to cancel';
+      if (picked && picked.state === 'echo') return 'Step off sideways as you pass the ledge.';
+      if (g.rec) return g.rec.frames.length ? 'Recording. It stops when you land.' : (mid > 18 * T && feet < 7 * T ? 'Armed. Now drop into the hole.' : 'Armed. Recording starts when you move.');
+      if (!p.grounded) return '';
+      if (picked) return picked.state === 'rest' ? (on(picked) ? 'Q plays its fall backwards. Ride it up.' : 'Selected. Stand on it first, then press Q.') : picked.tape ? 'Selected. E drops it again  ·  F lets go' : 'It has not fallen yet. Walk under it.';
+      if (mid > 19 * T && feet > 6 * T + 1) {                     // the deep chamber
+        if (mid > 29 * T) return 'Grab the flag.';
+        if (!climbs) return on(drill) ? 'No tape for the climb. F then Q rides back up to record the drop.' : 'No tape for the climb. Stand on the icicle, F then Q, and ride back up.';
+        if (mid > 28 * T) return 'Press Q and hold D.';
+        return on(drill) ? 'Tape kept. Hop down and head right.' : 'Ice is slippery. Take a run-up and jump the spikes.';
+      }
+      if (mid < 18 * T) {                                         // the tunnel and the tall hall
+        if (first.state !== 'rest' && mid < 11 * T) return 'Icicles fall when you walk under them. Do not stop.';
+        if (lift.state === 'hang') return mid < 11 * T ? 'It landed flat side up. You can stand on those.' : 'Another one. Set it off, then step back.';
+        if (lift.state !== 'rest') return 'Stand clear.';
+        return on(lift) ? 'Press F to select the icicle.' : 'Too high to jump. Stand on the icicle.';
+      }
+      if (g.level.ice[6][21]) return drill.state === 'hang' ? 'Cracked ice. Let an icicle do the digging.' : 'Stand clear.';   // the gallery
+      return climbs ? 'Tape kept. Drop in.' : 'A deep hole. Press R, then drop in.';
+    },
+  },
 ];
 
 /* ============================= 3. TAPE OPS =============================
@@ -396,12 +464,16 @@ function parseLevel(def) {
   const T = CONFIG.TILE, rows = def.map, H = rows.length, W = rows[0].length;
   let spawn = null, flag = null;
   const spikes = rows.map(() => new Uint8Array(W)), fires = [];
+  const ice = rows.map(() => new Uint8Array(W)), icicles = [];      // ice: 1 slippery, 2 cracked
   const grid = rows.map((row, r) => {
     if (row.length !== W) throw new Error('Level "' + def.name + '": row ' + r + ' is ' + row.length + ' wide, expected ' + W);
     const cells = new Uint8Array(W);
     for (let c = 0; c < W; c++) {
       const ch = row[c];
       if (ch === '#') cells[c] = 1;
+      else if (ch === 'I') { cells[c] = 1; ice[r][c] = 1; }
+      else if (ch === 'C') { cells[c] = 1; ice[r][c] = 2; }
+      else if (ch === 'i') icicles.push({ c, r });
       else if (ch === '^') spikes[r][c] = 1;
       else if (ch === 'h' || ch === 'v') fires.push({ c, r, dir: ch });
       else if (ch === 'P') spawn = { c, r };
@@ -413,6 +485,8 @@ function parseLevel(def) {
   if (!flag) throw new Error('Level "' + def.name + '" has no F (flag)');
   return {
     name: def.name, def, W, H, grid, spikes, fires, pxW: W * T, pxH: H * T,
+    ice, icicles, boxes: [],                       // boxes: solid things that move (the icicles)
+    grid0: grid.map((row) => row.slice()), ice0: ice.map((row) => row.slice()),   // as built, so smashed ice comes back on a restart
     camBottom: H * T + (def.padBottom || 0),      // the camera may show this far down (padBottom px of rock under the map)
     spawn: { x: spawn.c * T + (T - CONFIG.PLAYER_W) / 2, y: (spawn.r + 1) * T - CONFIG.PLAYER_H },
     flag: { c: flag.c, r: flag.r, x: flag.c * T, y: (flag.r - 1) * T, w: T, h: 2 * T },
@@ -425,19 +499,29 @@ function parseLevel(def) {
   };
 }
 
-function overlapsSolid(level, x, y, w, h) {
+function overlapsTiles(level, x, y, w, h) {
   const T = CONFIG.TILE;
   const c0 = Math.floor((x + EPS) / T), c1 = Math.floor((x + w - EPS) / T);
   const r0 = Math.floor((y + EPS) / T), r1 = Math.floor((y + h - EPS) / T);
   for (let r = r0; r <= r1; r++) for (let c = c0; c <= c1; c++) if (level.solid(c, r)) return true;
   return false;
 }
+// The moving box (an icicle) this rectangle overlaps, if any. skip: a box to ignore, e.g. the one being moved.
+function hitBox(level, x, y, w, h, skip) {
+  for (const q of level.boxes) {
+    if (q !== skip && x + EPS < q.x + q.w && x + w - EPS > q.x && y + EPS < q.y + q.h && y + h - EPS > q.y) return q;
+  }
+  return null;
+}
+function overlapsSolid(level, x, y, w, h, skip) {
+  return overlapsTiles(level, x, y, w, h) || !!hitBox(level, x, y, w, h, skip);
+}
 
-function onGround(level, b) { return overlapsSolid(level, b.x, b.y + 1, b.w, b.h); }
+function onGround(level, b) { return overlapsSolid(level, b.x, b.y + 1, b.w, b.h, b); }
 
 // Moves a body {x, y, w, h} by (dx, dy), stopping at solid tiles.
 // yFirst picks the axis order. Returns what actually happened.
-function moveBody(level, b, dx, dy, yFirst) {
+function moveBody(level, b, dx, dy, yFirst, skip) {
   const T = CONFIG.TILE, x0 = b.x, y0 = b.y;
   const out = { dx: 0, dy: 0, hitX: 0, hitY: 0 };
   const n = Math.max(1, Math.ceil(Math.max(Math.abs(dx), Math.abs(dy)) / MAX_SUBSTEP));
@@ -448,16 +532,22 @@ function moveBody(level, b, dx, dy, yFirst) {
       if (doY) {
         if (sy === 0) continue;
         b.y += sy;
-        if (overlapsSolid(level, b.x, b.y, b.w, b.h)) {
+        if (overlapsTiles(level, b.x, b.y, b.w, b.h)) {
           if (sy > 0) { b.y = Math.floor((b.y + b.h - EPS) / T) * T - b.h; out.hitY = 1; }
           else { b.y = (Math.floor((b.y + EPS) / T) + 1) * T; out.hitY = -1; }
+        }
+        for (let k = 0, q; k < 4 && (q = hitBox(level, b.x, b.y, b.w, b.h, skip || b)); k++) {
+          if (sy > 0) { b.y = q.y - b.h; out.hitY = 1; } else { b.y = q.y + q.h; out.hitY = -1; }
         }
       } else {
         if (sx === 0) continue;
         b.x += sx;
-        if (overlapsSolid(level, b.x, b.y, b.w, b.h)) {
+        if (overlapsTiles(level, b.x, b.y, b.w, b.h)) {
           if (sx > 0) { b.x = Math.floor((b.x + b.w - EPS) / T) * T - b.w; out.hitX = 1; }
           else { b.x = (Math.floor((b.x + EPS) / T) + 1) * T; out.hitX = -1; }
+        }
+        for (let k = 0, q; k < 4 && (q = hitBox(level, b.x, b.y, b.w, b.h, skip || b)); k++) {
+          if (sx > 0) { b.x = q.x - b.w; out.hitX = 1; } else { b.x = q.x + q.w; out.hitX = -1; }
         }
       }
     }
@@ -477,7 +567,18 @@ function createGame(level) {
 }
 
 function resetLevel(g) {
-  const C = CONFIG, s = g.level.spawn;
+  const C = CONFIG, L = g.level, s = L.spawn;
+  for (let r = 0; r < L.H; r++) { L.grid[r].set(L.grid0[r]); L.ice[r].set(L.ice0[r]); }     // smashed ice grows back
+  g.icicles = L.icicles.map((q) => ({
+    x: q.c * C.TILE, y: q.r * C.TILE, py: q.r * C.TILE, w: C.TILE, h: 2 * C.TILE, home: q.r * C.TILE,
+    state: 'hang', vy: 0, t: 0, near: false, dropped: false,
+    tape: null,        // its last fall, one number per tick: how far it dropped
+    rec: null,         // set while a fall is being recorded
+    echo: null,        // set while its tape plays backwards
+  }));
+  L.boxes = g.icicles;
+  g.sel = -1;          // which icicle Q and E act on (-1: yourself)
+  g.hit = '';          // set when an icicle lands on you
   g.player = {
     x: s.x, y: s.y, px: s.x, py: s.y, w: C.PLAYER_W, h: C.PLAYER_H,
     vx: 0, vy: 0, facing: 1, grounded: false, coyote: 0, jumpBuf: 0, jumping: false,
@@ -488,7 +589,7 @@ function resetLevel(g) {
   g.echo = null;       // set while a tape is playing
   g.tick = 0;
   g.won = false; g.clearTicks = 0;
-  g.stats = { tapes: 0, echoes: 0 };
+  g.stats = { tapes: 0, echoes: 0, objects: 0 };
   g.note = null;       // short message, e.g. "Echoes start from the ground."
   g.flags = {};        // scratch space for level hints
   g.checkpoint = null; // last checkpoint tile stood on (levels that list checkpoints)
@@ -629,19 +730,148 @@ function previewEcho(g, kind) {
   return { pts, end: { x: b.x, y: b.y }, span };
 }
 
+/* ---- icicles: things that can be replayed too ----
+   An icicle hangs from rock ('i' in the map, two tiles tall). Walk under it and it
+   shakes, then falls. It is solid all the time, so once it has landed its flat top
+   is a platform. Every fall is recorded, just like yours:
+     F (or a click) selects an icicle. While one is selected, Q and E act on it.
+     Q plays its fall backwards: it rises to where it hung, carrying you if you
+       stand on it. If you get squeezed against a ceiling it gives up and drops.
+     E drops a hanging one again.
+   A falling icicle kills what it lands on and smashes through cracked ice ('C'). */
+const ICICLE_SHAKE = 24;      // ticks of warning before it falls
+const ICICLE_NEAR = 1.5;      // tiles either side of it that set it off
+function icicleNear(g, ic) {
+  const T = CONFIG.TILE, L = g.level, p = g.player;
+  if (Math.abs(p.x + p.w / 2 - (ic.x + ic.w / 2)) >= ICICLE_NEAR * T) return false;
+  if (p.y + p.h <= ic.y + ic.h) return false;                       // you have to be below it
+  const c = Math.floor((ic.x + ic.w / 2) / T);                      // and nothing solid in between
+  for (let r = Math.floor((ic.y + ic.h + EPS) / T), r1 = Math.floor((p.y + EPS) / T); r <= r1; r++) if (L.solid(c, r)) return false;
+  return true;
+}
+function touchesPlayer(g, ic) {
+  const p = g.player;
+  return p.x + EPS < ic.x + ic.w && p.x + p.w - EPS > ic.x && p.y + EPS < ic.y + ic.h && p.y + p.h - EPS > ic.y;
+}
+function dropIcicle(g, ic, record) {
+  ic.state = 'fall'; ic.vy = 0; ic.echo = null;
+  ic.rec = record ? [] : null;
+  g.events.push({ type: 'iceFall', x: ic.x + ic.w / 2, y: ic.y });
+}
+function stepIcicles(g) {
+  const C = CONFIG, T = C.TILE, L = g.level, p = g.player;
+  const far = g.icicles[g.sel];                                     // walk away and the selection lets go
+  if (far && Math.hypot(far.x + far.w / 2 - p.x - p.w / 2, far.y + far.h / 2 - p.y - p.h / 2) > 9 * T) g.sel = -1;
+  for (const ic of g.icicles) {
+    ic.py = ic.y;
+    const c = Math.floor((ic.x + ic.w / 2) / T);
+    if (ic.state === 'hang') {
+      const near = icicleNear(g, ic);
+      if (near && !ic.near) { ic.state = 'shake'; ic.t = ICICLE_SHAKE; g.events.push({ type: 'iceShake', x: ic.x + ic.w / 2, y: ic.y + ic.h }); }
+      ic.near = near;
+    } else if (ic.state === 'shake') {
+      if (--ic.t <= 0) dropIcicle(g, ic, true);
+    } else if (ic.state === 'rest') {
+      if (!onGround(L, ic)) dropIcicle(g, ic, false);                // whatever held it up has gone
+    } else if (ic.state === 'fall') {
+      ic.vy = Math.min(ic.vy + C.GRAVITY * C.DT, C.MAX_FALL);
+      const m = moveBody(L, ic, 0, ic.vy * C.DT, true);
+      if (ic.rec) ic.rec.push(m.dy);
+      if (touchesPlayer(g, ic)) g.hit = 'Icicle';
+      if (m.hitY > 0) {
+        const r = Math.round((ic.y + ic.h) / T);
+        if (r >= 0 && r < L.H && L.ice[r][c] === 2 && Math.abs(ic.y + ic.h - r * T) < 0.01) {
+          L.grid[r][c] = 0; L.ice[r][c] = 0; ic.vy *= 0.5;           // through the cracked ice, and on down
+          g.events.push({ type: 'iceSmash', x: (c + 0.5) * T, y: (r + 0.5) * T });
+        } else {
+          if (ic.rec && ic.rec.length) ic.tape = ic.rec;
+          ic.rec = null;
+          g.events.push({ type: 'iceLand', x: ic.x + ic.w / 2, y: ic.y + ic.h, speed: ic.vy });
+          ic.state = 'rest'; ic.vy = 0;
+          if (ic.dropped && g.icicles[g.sel] === ic) g.sel = -1;
+          ic.dropped = false;
+        }
+      }
+    } else if (ic.state === 'echo') {
+      const dy = ic.echo.frames[ic.echo.i++];
+      const rides = p.x + EPS < ic.x + ic.w && p.x + p.w - EPS > ic.x && Math.abs(p.y + p.h - ic.y) < 0.5;
+      const m = moveBody(L, ic, 0, dy, true);
+      let jam = Math.abs(m.dy - dy) > 1e-6;                         // rock (or another icicle) in the way
+      if (rides || touchesPlayer(g, ic)) {
+        const want = ic.y - p.h;                                    // carry the rider up with it
+        moveBody(L, p, 0, want - p.y, true, ic);
+        if (p.y > want + 1e-6) { jam = true; ic.y = p.y + p.h; }    // rider squeezed against a ceiling
+      }
+      if (jam || ic.echo.i >= ic.echo.frames.length) {
+        ic.echo = null; ic.vy = 0;
+        g.events.push({ type: 'iceEchoEnd', jam });
+        if (g.icicles[g.sel] === ic) g.sel = -1;                    // its move is over: Q and E are yours again
+        if (Math.abs(ic.y - ic.home) < 0.5) { ic.y = ic.home; ic.state = 'hang'; ic.near = icicleNear(g, ic); }   // frozen back in place
+        else if (onGround(L, ic)) ic.state = 'rest';
+        else dropIcicle(g, ic, false);
+      }
+    }
+  }
+}
+// Q or E with an icicle selected.
+function echoIcicle(g, kind) {
+  const ic = g.icicles[g.sel];
+  if (!ic) return false;
+  const deny = (text) => { say(g, text); g.events.push({ type: 'deny' }); return false; };
+  if (ic.state === 'echo') {                                        // press again to let go of it
+    ic.echo = null; ic.vy = 0;
+    g.events.push({ type: 'iceEchoEnd', jam: false });
+    if (onGround(g.level, ic)) ic.state = 'rest'; else dropIcicle(g, ic, false);
+    return true;
+  }
+  if (ic.state === 'fall' || ic.state === 'shake') return deny('Wait for it to land.');
+  if (!ic.tape) return deny('It has not fallen yet, so there is nothing to replay.');
+  if (kind === 'reverse') {
+    if (ic.state === 'hang') return deny('It is already up. E drops it again.');
+    const n = ic.tape.length, frames = new Array(n);
+    for (let i = 0; i < n; i++) frames[i] = -ic.tape[n - 1 - i];
+    ic.state = 'echo'; ic.echo = { kind, frames, i: 0 };
+  } else {
+    if (ic.state !== 'hang') return deny('It is already down. Q sends it back up.');
+    dropIcicle(g, ic, true);
+    ic.dropped = true;                                              // dropped with E: let go of it when it lands
+  }
+  g.stats.objects++;
+  g.events.push({ type: 'echoStart', kind, seconds: ic.tape.length * CONFIG.DT, object: true });
+  return true;
+}
+// F steps through the icicles, nearest first, then back to yourself. A click picks the one under the pointer.
+function selectIcicle(g, inp) {
+  const p = g.player, px = p.x + p.w / 2, py = p.y + p.h / 2, before = g.sel;
+  if (!g.icicles.length) return;
+  if (inp.pick) {
+    g.sel = g.icicles.findIndex((ic) => inp.pick.x >= ic.x - 8 && inp.pick.x <= ic.x + ic.w + 8 && inp.pick.y >= ic.y - 8 && inp.pick.y <= ic.y + ic.h + 8);
+  } else {
+    const d = (ic) => Math.hypot(ic.x + ic.w / 2 - px, ic.y + ic.h / 2 - py);
+    const order = g.icicles.map((ic, i) => i).filter((i) => d(g.icicles[i]) < 18 * CONFIG.TILE).sort((a, b) => d(g.icicles[a]) - d(g.icicles[b]));
+    const at = order.indexOf(g.sel);
+    g.sel = at + 1 < order.length ? order[at + 1] : -1;
+  }
+  if (g.sel !== before) g.events.push({ type: 'select', on: g.sel >= 0 });
+}
+function onIce(level, b) {
+  const T = CONFIG.TILE, c = Math.floor((b.x + b.w / 2) / T), r = Math.floor((b.y + b.h + 1) / T);
+  return r >= 0 && r < level.H && c >= 0 && c < level.W && level.ice[r][c] === 1;
+}
+
 /* ---- one tick of the player ---- */
 function stepPlayer(g, inp) {
   const C = CONFIG, dt = C.DT, L = g.level, p = g.player;
-  p.px = p.x; p.py = p.y;
   const wasGrounded = p.grounded;
+  const slick = wasGrounded && onIce(L, p);
 
   // Left / right is always live, so you can lean while an echo carries you.
   const dir = (inp.right ? 1 : 0) - (inp.left ? 1 : 0);
   if (dir !== 0) {
     p.facing = dir;
-    p.vx = approach(p.vx, dir * C.RUN_SPEED, (wasGrounded ? C.GROUND_ACCEL : C.AIR_ACCEL) * dt);
+    p.vx = approach(p.vx, dir * C.RUN_SPEED, (!wasGrounded ? C.AIR_ACCEL : slick ? C.ICE_ACCEL : C.GROUND_ACCEL) * dt);
   } else {
-    p.vx = approach(p.vx, 0, (wasGrounded ? C.GROUND_FRICTION : C.AIR_FRICTION) * dt);
+    p.vx = approach(p.vx, 0, (!wasGrounded ? C.AIR_FRICTION : slick ? C.ICE_FRICTION : C.GROUND_FRICTION) * dt);
   }
   p.coyote = wasGrounded ? C.COYOTE : Math.max(0, p.coyote - dt);
   p.jumpBuf = inp.jumpPressed ? C.JUMP_BUFFER : Math.max(0, p.jumpBuf - dt);
@@ -782,6 +1012,7 @@ function stepHazards(g) {
 }
 // What, if anything, just killed the player.
 function hazardHit(g) {
+  if (g.hit) return g.hit;
   if (touchingSpikes(g)) return 'Spikes';
   const p = g.player;
   const near = (x, y, r) => Math.hypot(x - clamp(x, p.x, p.x + p.w), y - clamp(y, p.y, p.y + p.h)) < r;
@@ -802,13 +1033,18 @@ function stepGame(g, inp) {
   g.tick++;
   if (g.note && --g.note.ttl <= 0) g.note = null;
 
+  g.hit = '';
   if (!g.won) {
+    if (inp.pick || inp.select) selectIcicle(g, inp);
     if (inp.rec) toggleRecording(g);
     if (inp.fwd || inp.rev) {
-      if (g.echo) endEcho(g, 'cancel');
+      if (g.sel >= 0) echoIcicle(g, inp.rev ? 'reverse' : 'forward');     // an icicle is selected: replay that instead
+      else if (g.echo) endEcho(g, 'cancel');
       else startEcho(g, inp.rev ? 'reverse' : 'forward');
     }
   }
+  g.player.px = g.player.x; g.player.py = g.player.y;
+  stepIcicles(g);
   stepPlayer(g, g.won ? NO_INPUT : inp);
 
   if (!g.won) stepHazards(g);
@@ -857,7 +1093,55 @@ function stepGame(g, inp) {
   cam.y += (cam.ty - cam.y) * 0.2;
 }
 
-const API = { CONFIG, MAX_FRAMES, LEVELS, TapeOps, parseLevel, moveBody, onGround, overlapsSolid, touchingSpikes, createGame, resetLevel, stepGame, previewEcho, makeTape, editTape, applyEdit, newEdit, isEdited, EDIT_SPEEDS, stepHazards, hazardHit, missileCountdown, FIRE_R };
+/* ---- ice sprites ----
+   Small SVG pictures, one tile is 30 x 30. The game draws these, and
+   tools/export-sprites.js saves the same pictures to assets/ice/ as files.  */
+const svg = (w, h, body) => '<svg xmlns="http://www.w3.org/2000/svg" width="' + w + '" height="' + h + '" viewBox="0 0 ' + w + ' ' + h + '">' + body + '</svg>';
+const ICE_ART = {
+  // 30 x 60: hangs from rock, flat side up. The flat top is what you stand on.
+  icicle: svg(30, 60,
+    '<path fill="#0a2240" d="M0 0h30v27l-7 20-4 13h-8l-4-13-7-20z"/>' +
+    '<path fill="#86d0f2" d="M2 2h26v24l-7 20-3 12h-6l-3-12-7-20z"/>' +
+    '<path fill="#bfeaff" d="M2 2h13v56h-3l-3-12-7-20z"/>' +
+    '<path fill="#4a9fd6" d="M22 8h6v18l-7 20-3 12h-1l2-14 3-18z"/>' +
+    '<path fill="#eaf9ff" d="M2 2h26v5H2z"/>' +
+    '<path fill="#fff" opacity=".85" d="M6 11h3v14l-3-6z"/>' +
+    '<path fill="#fff" opacity=".6" d="M11 30h2v10l-2-4z"/>'),
+  // 30 x 30: slippery ice
+  ice: svg(30, 30,
+    '<rect width="30" height="30" fill="#6fc3ec"/>' +
+    '<rect y="22" width="30" height="8" fill="#4a9fd6"/>' +
+    '<rect width="30" height="4" fill="#eaf9ff"/>' +
+    '<path fill="#fff" opacity=".45" d="M3 14l9-7h4L4 17z"/>' +
+    '<path fill="#fff" opacity=".3" d="M14 21l10-8h3L16 23z"/>'),
+  // 30 x 30: cracked ice, a falling icicle goes straight through
+  cracked: svg(30, 30,
+    '<rect width="30" height="30" fill="#a9dcf2"/>' +
+    '<rect y="23" width="30" height="7" fill="#6fb4dc"/>' +
+    '<rect width="30" height="3" fill="#eaf9ff"/>' +
+    '<path fill="none" stroke="#1d5a96" stroke-width="1.7" stroke-linejoin="round" stroke-linecap="round" d="M15 1l-3 8 5 5-4 7 4 4-2 4M17 14l8 3M13 21l-9 2M12 9L5 6"/>'),
+  // 30 x 30: frost spikes, sharp from 12 px down
+  spikes: svg(30, 30,
+    '<path fill="#0a2240" d="M0 30l5-19 5 14 5-17 5 17 5-14 5 19z"/>' +
+    '<path fill="#bfeaff" d="M2 30l3-13 3 13zM11 30l4-17 4 17zM22 30l3-13 3 13z"/>' +
+    '<path fill="#4a9fd6" d="M5 17l3 13H5zM15 13l4 17h-4zM25 17l3 13h-3z"/>'),
+  // 30 x 30: rock with a cap of snow, for the top of a wall or floor
+  snowrock: svg(30, 30,
+    '<rect width="30" height="30" fill="#081629"/>' +
+    '<path fill="#123056" d="M6 16h7v2H6zM18 23h8v2h-8z"/>' +
+    '<path fill="#9fd4ee" d="M0 5h30v4l-5 3-5-3-5 3-5-3-5 3-5-3z"/>' +
+    '<path fill="#eaf9ff" d="M0 0h30v6l-5 3-5-3-5 3-5-3-5 3-5-3z"/>'),
+  // 30 x 30: plain cave rock
+  rock: svg(30, 30,
+    '<rect width="30" height="30" fill="#081629"/>' +
+    '<path fill="#123056" d="M5 8h8v2H5zM17 19h9v2h-9zM8 24h5v2H8z"/>'),
+  // 12 x 12: a bit of broken ice
+  shard: svg(12, 12, '<path fill="#0a2240" d="M6 0l6 7-4 5H3L0 6z"/><path fill="#bfeaff" d="M6 2l4 5-3 3H4L2 6z"/><path fill="#fff" d="M6 2L4 6l2 1z"/>'),
+  // 12 x 12: snowflake
+  snowflake: svg(12, 12, '<path fill="none" stroke="#eaf9ff" stroke-width="1.4" stroke-linecap="round" d="M6 1v10M1.7 3.5l8.6 5M1.7 8.5l8.6-5"/>'),
+};
+
+const API = { CONFIG, MAX_FRAMES, LEVELS, TapeOps, parseLevel, moveBody, onGround, overlapsSolid, touchingSpikes, createGame, resetLevel, stepGame, previewEcho, makeTape, editTape, applyEdit, newEdit, isEdited, EDIT_SPEEDS, stepHazards, hazardHit, missileCountdown, FIRE_R, ICICLE_SHAKE, onIce, ICE_ART };
 if (typeof module !== 'undefined' && module.exports) module.exports = API;
 
 /* ============================== 6. BROWSER ============================== */
@@ -875,7 +1159,25 @@ function startBrowser() {
     rec: '#ff4d4d', rev: '#ff78d2', fwd: '#6fe9e4', flag: '#ffd23f',
     text: '#f6ead8', dim: 'rgba(246,234,216,0.62)', faint: 'rgba(246,234,216,0.10)',
     panel: 'rgba(16,12,36,0.80)', line: 'rgba(244,201,164,0.24)',
+    glow: '236,146,124', ice: '#9fe8ff',
   };
+  // Levels with  theme: 'ice'  swap in these colours.
+  const PAL_BASE = Object.assign({}, PAL);
+  const PAL_ICE = {
+    skyTop: '#051222', skyMid: '#0e2c50', skyLow: '#2a6788',
+    ridgeFar: '#113058', ridgeNear: '#0b2140',
+    rock: '#081629', rockFace: '#123056', rim: '#eaf9ff', glow: '140,220,255',
+  };
+  const icy = () => game.level.def.theme === 'ice';
+  const ART = {};
+  for (const name in ICE_ART) { ART[name] = new Image(); ART[name].src = 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(ICE_ART[name]); }
+  // Draws a sprite once it has loaded. Returns false if it is not ready, so the caller can draw something plain.
+  function sprite(name, x, y, w, h) {
+    const img = ART[name];
+    if (!img || !img.complete || !img.naturalWidth) return false;
+    ctx.drawImage(img, x, y, w, h);
+    return true;
+  }
   const F = {
     ui: (size, weight) => (weight || 600) + ' ' + size + 'px "Bricolage Grotesque", system-ui, -apple-system, "Segoe UI", sans-serif',
     dot: (size) => '900 ' + size + 'px "Doto", ui-monospace, "SF Mono", Menlo, Consolas, monospace',
@@ -889,23 +1191,26 @@ function startBrowser() {
   let game = createGame(LEVELS[wanted - 1] ? wanted - 1 : 0);
   let started = false, paused = false;
   let viewScale = 1, clock = 0;
-  const fx = { particles: [], ghosts: [], trail: [], squash: 0, deckA: 1, hintA: 1 };
+  const fx = { particles: [], ghosts: [], trail: [], squash: 0, deckA: 1, hintA: 1, shake: 0 };
   let pScreen = { x: 0, y: 0, w: 0, h: 0 };   // where the player is on screen, so the HUD can get out of the way
 
   /* ---------- input ---------- */
   const KEYS = {
     KeyA: 'left', ArrowLeft: 'left', KeyD: 'right', ArrowRight: 'right',
     Space: 'jump', KeyW: 'jump', ArrowUp: 'jump',
-    KeyR: 'rec', KeyE: 'fwd', KeyQ: 'rev', KeyT: 'restart', KeyM: 'mute', Enter: 'next', KeyL: 'build',
+    KeyR: 'rec', KeyE: 'fwd', KeyQ: 'rev', KeyT: 'restart', KeyM: 'mute', Enter: 'next', KeyL: 'build', KeyF: 'select',
   };
   const down = new Set(), pressed = new Set();
+  let picked = null;        // where the last click landed, in level pixels (selects an icicle)
   const held = (action) => { for (const code of down) if (KEYS[code] === action) return true; return false; };
   function sampleInput() {
     const inp = {
       left: held('left'), right: held('right'), jump: held('jump'),
       jumpPressed: pressed.has('jump'), rec: pressed.has('rec'),
       fwd: pressed.has('fwd'), rev: pressed.has('rev'), restart: pressed.has('restart'),
+      select: pressed.has('select'), pick: picked,
     };
+    picked = null;
     pressed.clear();
     return inp;
   }
@@ -932,7 +1237,8 @@ function startBrowser() {
   const BUILD_W = 32, BUILD_H = 18, BUILD_KEY = 'oos-your-level';
   const TOOLS = [
     { ch: '#', name: 'rock' }, { ch: '.', name: 'erase' }, { ch: '^', name: 'spikes' },
-    { ch: 'h', name: 'fireball ↔' }, { ch: 'v', name: 'fireball ↕' }, { ch: 'P', name: 'start' }, { ch: 'F', name: 'flag' },
+    { ch: 'h', name: 'fire ↔' }, { ch: 'v', name: 'fire ↕' }, { ch: 'P', name: 'start' }, { ch: 'F', name: 'flag' },
+    { ch: 'i', name: 'icicle' }, { ch: 'I', name: 'ice' }, { ch: 'C', name: 'crack' },
   ];
   let building = false, testing = false, tool = 0, painting = false, erasing = false, buildMsg = '', hover = null;
   const hasNext = () => game.levelIndex >= 0 && !!LEVELS[game.levelIndex + 1];
@@ -945,7 +1251,7 @@ function startBrowser() {
   function loadBuild() {
     try {
       const d = JSON.parse(window.localStorage.getItem(BUILD_KEY));
-      const ok = d && Array.isArray(d.rows) && d.rows.length === BUILD_H && d.rows.every((r) => typeof r === 'string' && r.length === BUILD_W && /^[#.^hvPF]+$/.test(r));
+      const ok = d && Array.isArray(d.rows) && d.rows.length === BUILD_H && d.rows.every((r) => typeof r === 'string' && r.length === BUILD_W && /^[#.^hvPFiIC]+$/.test(r));
       const text = ok ? d.rows.join('') : '';
       if (ok && text.split('P').length === 2 && text.split('F').length === 2) return { rows: d.rows.map((r) => r.split('')), editor: !!d.editor, missiles: !!d.missiles };
     } catch (err) { /* no saved level, or storage is off */ }
@@ -956,6 +1262,7 @@ function startBrowser() {
     const def = { name: 'Your level', map: build.rows.map((r) => r.join('')) };
     if (build.editor) def.editor = true;
     if (build.missiles) def.missiles = { after: 30 };
+    if (/[iIC]/.test(def.map.join(''))) def.theme = 'ice';
     return def;
   }
   function refreshBuild() {
@@ -975,7 +1282,7 @@ function startBrowser() {
     refreshBuild();
   }
   function exportBuild() {
-    const text = "  {\n    name: 'Your level',\n" + (build.editor ? '    editor: true,\n' : '') + (build.missiles ? '    missiles: { after: 30 },\n' : '') +
+    const text = "  {\n    name: 'Your level',\n" + (build.editor ? '    editor: true,\n' : '') + (build.missiles ? '    missiles: { after: 30 },\n' : '') + (/[iIC]/.test(build.rows.map((r) => r.join('')).join('')) ? "    theme: 'ice',\n" : '') +
       '    map: [\n' + build.rows.map((r) => "      '" + r.join('') + "',").join('\n') + '\n    ],\n  },';
     console.log(text);
     const done = () => { buildMsg = 'Copied. Paste it into LEVELS in index.html, just before the last  ];'; };
@@ -984,8 +1291,8 @@ function startBrowser() {
   }
   const BUILD_KEYS = { Enter: 'play', KeyM: 'missiles', KeyG: 'editor', KeyC: 'copy', KeyN: 'clear', KeyL: 'exit', Escape: 'exit' };
   function buildKey(code) {
-    const digit = /^Digit([1-7])$/.exec(code);
-    if (digit) { tool = +digit[1] - 1; return true; }
+    const digit = /^Digit([0-9])$/.exec(code);
+    if (digit) { tool = (+digit[1] + 9) % 10; return true; }
     switch (BUILD_KEYS[code]) {
       case 'play': playBuild(); return true;
       case 'missiles': build.missiles = !build.missiles; refreshBuild(); return true;
@@ -1002,7 +1309,7 @@ function startBrowser() {
     const sx = ((e.clientX - box.left) / box.width) * VW, sy = ((e.clientY - box.top) / box.height) * VH;
     return { sx, sy, c: Math.floor((sx + game.cam.x) / T), r: Math.floor((sy + game.cam.y) / T) };
   }
-  const TOOL_W = 104, TOOL_GAP = 6, TOOL_X = 20, TOOL_Y = 12, TOOL_H = 36;
+  const TOOL_W = 78, TOOL_GAP = 4, TOOL_X = 16, TOOL_Y = 12, TOOL_H = 36;
   function toolUnder(q) {
     if (q.sy < TOOL_Y || q.sy > TOOL_Y + TOOL_H) return -1;
     const i = Math.floor((q.sx - TOOL_X) / (TOOL_W + TOOL_GAP));
@@ -1027,12 +1334,12 @@ function startBrowser() {
       const x = TOOL_X + i * (TOOL_W + TOOL_GAP), on = i === tool;
       rr(x, TOOL_Y, TOOL_W, TOOL_H, 10); ctx.fillStyle = on ? 'rgba(60,46,20,0.95)' : 'rgba(16,12,36,0.9)'; ctx.fill();
       ctx.strokeStyle = on ? PAL.flag : PAL.line; ctx.lineWidth = on ? 2 : 1; ctx.stroke();
-      keycap(x + 18, TOOL_Y + TOOL_H / 2, String(i + 1), on ? PAL.flag : PAL.text, on, 1);
-      ctx.font = F.ui(13, 600); ctx.fillStyle = on ? PAL.flag : PAL.text; ctx.textAlign = 'left'; ctx.textBaseline = 'middle';
-      ctx.fillText(t.name, x + 36, TOOL_Y + TOOL_H / 2 + 0.5);
+      keycap(x + 15, TOOL_Y + TOOL_H / 2, String((i + 1) % 10), on ? PAL.flag : PAL.text, on, 1);
+      ctx.font = F.ui(12, 600); ctx.fillStyle = on ? PAL.flag : PAL.text; ctx.textAlign = 'left'; ctx.textBaseline = 'middle';
+      ctx.fillText(t.name, x + 30, TOOL_Y + TOOL_H / 2 + 0.5);
     });
-    ctx.textAlign = 'right'; ctx.textBaseline = 'middle'; ctx.font = F.dot(18); ctx.fillStyle = PAL.text;
-    ctx.fillText('LEVEL EDITOR', VW - 20, TOOL_Y + TOOL_H / 2 + 1);
+    ctx.textAlign = 'right'; ctx.textBaseline = 'middle'; ctx.font = F.dot(13); ctx.fillStyle = PAL.text;
+    ctx.fillText('LEVEL EDITOR', VW - 14, TOOL_Y + TOOL_H / 2 + 1);
     const help = 'Click or drag to paint  ·  right-click erases  ·  ENTER play  ·  M missiles ' + (build.missiles ? 'ON' : 'off') +
       '  ·  G motion editor ' + (build.editor ? 'ON' : 'off') + '  ·  C copy  ·  N clear  ·  L exit';
     ctx.font = F.ui(12, 600);
@@ -1084,10 +1391,12 @@ function startBrowser() {
   window.addEventListener('blur', () => { down.clear(); pressed.clear(); painting = false; if (started && !editing && !building) paused = true; });
   document.addEventListener('visibilitychange', () => { if (document.hidden && started) { down.clear(); if (!editing && !building) paused = true; } });
   canvas.addEventListener('pointerdown', (e) => {
+    const playing = started && !paused && !building && !editing;
     canvas.focus(); begin();
+    if (playing && game.icicles.length) { const at = pointerAt(e); picked = { x: at.sx + game.cam.x, y: at.sy + game.cam.y }; }
     if (!building) return;
-    const q = pointerAt(e), picked = toolUnder(q);
-    if (picked >= 0) { tool = picked; return; }
+    const q = pointerAt(e), chosen = toolUnder(q);
+    if (chosen >= 0) { tool = chosen; return; }
     painting = true; erasing = e.button === 2;
     paint(q.c, q.r, erasing ? '.' : TOOLS[tool].ch);
   });
@@ -1140,6 +1449,11 @@ function startBrowser() {
         case 'die': tone(300, 0.28, 'sawtooth', 55, 0.3); break;
         case 'edit': tone(540, 0.05, 'square', 720, 0.16); break;
         case 'missile': tone(980, 0.3, 'sawtooth', 240, 0.16); break;
+        case 'iceShake': tone(1500, 0.04, 'square', 1100, 0.1); tone(1700, 0.04, 'square', 1200, 0.1, 0.09); tone(1400, 0.04, 'square', 1000, 0.1, 0.2); break;
+        case 'iceFall': tone(760, 0.3, 'sine', 170, 0.16); break;
+        case 'iceLand': tone(95, 0.16, 'sine', 45, 0.6); tone(2300, 0.06, 'triangle', 1300, 0.16); break;
+        case 'iceSmash': [2600, 1900, 3100, 1500].forEach((fr, i) => tone(fr, 0.07, 'triangle', fr * 0.5, 0.22, i * 0.03)); break;
+        case 'select': tone(1250, 0.05, 'triangle', 1600, 0.2); break;
         case 'checkpoint': tone(660, 0.09, 'triangle', null, 0.3); tone(990, 0.12, 'triangle', null, 0.3, 0.08); break;
         case 'win': [523, 659, 784, 1047].forEach((fr, i) => tone(fr, 0.18, 'triangle', null, 0.45, i * 0.09)); break;
       }
@@ -1152,6 +1466,14 @@ function startBrowser() {
   function dust(x, y, n) {
     if (reduced) return;
     for (let i = 0; i < n; i++) fx.particles.push({ x: x + rand(-6, 6), y: y - 1, vx: rand(-70, 70), vy: rand(-90, -20), life: 0.35, max: 0.35, size: rand(2, 3.5), color: PAL.text, g: 260 });
+  }
+  function shards(x, y, n, spread) {
+    if (reduced) return;
+    for (let i = 0; i < n; i++) fx.particles.push({ x: x + rand(-spread, spread), y: y + rand(-4, 4), vx: rand(-150, 150), vy: rand(-260, -40), life: rand(0.35, 0.7), max: 0.7, size: rand(2, 4.5), color: i % 3 ? '#bfeaff' : '#ffffff', g: 700 });
+  }
+  function snowPuff(x, y, n) {
+    if (reduced) return;
+    for (let i = 0; i < n; i++) fx.particles.push({ x: x + rand(-12, 12), y, vx: rand(-20, 20), vy: rand(10, 70), life: rand(0.4, 0.8), max: 0.8, size: rand(1.5, 3), color: '#eaf9ff', g: 160 });
   }
   function confetti() {
     if (reduced) return;
@@ -1178,6 +1500,11 @@ function startBrowser() {
         case 'die': Sfx.play('die'); dust(e.x, e.y, 14); dust(cx, feet, 14); break;
         case 'checkpoint': Sfx.play('checkpoint'); break;
         case 'missile': Sfx.play('missile'); break;
+        case 'iceShake': Sfx.play('iceShake'); snowPuff(e.x, e.y, 6); break;
+        case 'iceFall': Sfx.play('iceFall'); snowPuff(e.x, e.y, 8); break;
+        case 'iceLand': Sfx.play('iceLand'); shards(e.x, e.y, 12, 12); fx.shake = 0.18; break;
+        case 'iceSmash': Sfx.play('iceSmash'); shards(e.x, e.y, 26, 14); fx.shake = 0.25; break;
+        case 'select': Sfx.play('select'); break;
       }
     }
   }
@@ -1190,6 +1517,7 @@ function startBrowser() {
   }
   function updateFx(dt) {
     fx.squash *= Math.exp(-dt * 13);
+    fx.shake = Math.max(0, fx.shake - dt);
     for (const q of fx.particles) { q.vy += q.g * dt; q.x += q.vx * dt; q.y += q.vy * dt; q.life -= dt; }
     fx.particles = fx.particles.filter(q => q.life > 0);
     for (const q of fx.ghosts) q.life -= dt * 2.6;
@@ -1240,7 +1568,7 @@ function startBrowser() {
 
     const gy = VH * 1.02 - camY * 0.2;
     const glow = ctx.createRadialGradient(VW * 0.5, gy, 20, VW * 0.5, gy, 460);
-    glow.addColorStop(0, 'rgba(236,146,124,0.34)'); glow.addColorStop(1, 'rgba(236,146,124,0)');
+    glow.addColorStop(0, 'rgba(' + PAL.glow + ',0.34)'); glow.addColorStop(1, 'rgba(' + PAL.glow + ',0)');
     ctx.fillStyle = glow; ctx.fillRect(0, 0, VW, VH);
 
     ctx.fillStyle = '#fff6e6';
@@ -1290,6 +1618,10 @@ function startBrowser() {
       for (let c = c0; c <= c1; c++) {
         if (!L.grid[r][c]) continue;
         const x = c * T, y = r * T;
+        if (L.ice[r][c]) {                                            // slippery or cracked ice
+          if (!sprite(L.ice[r][c] === 1 ? 'ice' : 'cracked', x, y, T + 0.5, T + 0.6)) { ctx.fillStyle = L.ice[r][c] === 1 ? '#6fc3ec' : '#a9dcf2'; ctx.fillRect(x, y, T + 0.5, T + 0.6); }
+          continue;
+        }
         if (!L.solid(c - 1, r)) { ctx.fillStyle = PAL.rockFace; ctx.fillRect(x, y, 4, T + 0.6); }
         if (!L.solid(c + 1, r)) { ctx.fillStyle = PAL.rockFace; ctx.fillRect(x + T - 4, y, 4, T + 0.6); }
         const h = hash(c, r);
@@ -1309,6 +1641,7 @@ function startBrowser() {
     for (let r = r0; r <= r1; r++) {
       for (let c = c0; c <= c1; c++) {
         if (!L.spikes[r][c]) continue;
+        if (icy() && sprite('spikes', c * T, r * T, T, T + 0.6)) continue;
         const x = c * T, top = (r + SPIKE_TOP) * T - 2, base = (r + 1) * T;
         ctx.fillStyle = PAL.rock;
         ctx.beginPath();
@@ -1356,6 +1689,61 @@ function startBrowser() {
       ctx.fillStyle = PAL.text; ctx.fillRect(-2, -1.5, 5, 3);
       ctx.restore();
     }
+  }
+
+  /* ---------- icicles and snow ---------- */
+  function drawIcicles(alpha) {
+    const p = game.player;
+    game.icicles.forEach((ic, i) => {
+      const y = lerp(ic.py, ic.y, alpha);
+      const x = ic.x + (ic.state === 'shake' && !reduced ? Math.sin(clock * 75) * 1.7 : 0);
+      if (ic.state === 'echo') { ctx.globalAlpha = 0.3; ctx.fillStyle = PAL.rev; rr(x - 4, y - 4, ic.w + 8, ic.h + 8, 8); ctx.fill(); ctx.globalAlpha = 1; }
+      if (!sprite('icicle', x, y, ic.w, ic.h)) {
+        ctx.fillStyle = '#86d0f2';
+        ctx.beginPath(); ctx.moveTo(x, y); ctx.lineTo(x + ic.w, y); ctx.lineTo(x + ic.w, y + 27); ctx.lineTo(x + 19, y + ic.h); ctx.lineTo(x + 11, y + ic.h); ctx.lineTo(x, y + 27); ctx.closePath(); ctx.fill();
+      }
+      const sel = i === game.sel;
+      if (sel) {
+        // where Q would send it
+        if (ic.state === 'rest' && ic.tape) {
+          const up = ic.tape.reduce((a, b) => a + b, 0);
+          ctx.strokeStyle = PAL.rev; ctx.lineWidth = 1.5; ctx.setLineDash([4, 3]); ctx.globalAlpha = 0.9;
+          rr(ic.x + 1, y - up + 1, ic.w - 2, ic.h - 2, 4); ctx.stroke();
+          ctx.beginPath(); ctx.moveTo(ic.x + ic.w / 2, y - 8); ctx.lineTo(ic.x + ic.w / 2, y - up + ic.h + 8); ctx.stroke();
+          ctx.setLineDash([]); ctx.globalAlpha = 1;
+        }
+        const pad = 5 + (reduced ? 0 : Math.sin(clock * 6) * 1.5), a = 9;
+        const x0 = x - pad, y0 = y - pad, x1 = x + ic.w + pad, y1 = y + ic.h + pad;
+        ctx.strokeStyle = PAL.ice; ctx.lineWidth = 2.5; ctx.lineCap = 'round'; ctx.lineJoin = 'round';
+        ctx.beginPath();
+        ctx.moveTo(x0, y0 + a); ctx.lineTo(x0, y0); ctx.lineTo(x0 + a, y0);
+        ctx.moveTo(x1 - a, y0); ctx.lineTo(x1, y0); ctx.lineTo(x1, y0 + a);
+        ctx.moveTo(x1, y1 - a); ctx.lineTo(x1, y1); ctx.lineTo(x1 - a, y1);
+        ctx.moveTo(x0 + a, y1); ctx.lineTo(x0, y1); ctx.lineTo(x0, y1 - a);
+        ctx.stroke();
+        if (ic.tape && ic.state === 'rest') keycap(x1 + 14, y + 12, 'Q', PAL.rev, true);
+        if (ic.tape && ic.state === 'hang') keycap(x1 + 14, y + 12, 'E', PAL.fwd, true);
+      } else if (game.sel < 0 && ic.tape && (ic.state === 'rest' || ic.state === 'hang') && !game.won &&
+                 Math.hypot(ic.x + ic.w / 2 - p.x - p.w / 2, y + ic.h / 2 - p.y - p.h / 2) < 3.2 * T) {
+        keycap(ic.x + ic.w + 14, y + 12, 'F', PAL.ice, false, 0.9);      // close enough to be worth selecting
+      }
+    });
+  }
+  const flakes = (() => {
+    const list = [];
+    for (let i = 0; i < 70; i++) { const h = hash(i, 3 * i + 1); list.push({ x: h % 997, y: (h >>> 10) % 577, v: 14 + (h >>> 20) % 26, sway: 6 + (h >>> 5) % 14, r: 1 + ((h >>> 3) % 3) * 0.6 }); }
+    return list;
+  })();
+  function drawSnow(camX, camY) {
+    ctx.fillStyle = '#eaf9ff';
+    const t = reduced ? 0 : clock;
+    for (const f of flakes) {
+      let x = (f.x + Math.sin(t * 0.7 + f.y) * f.sway - camX * 0.3) % VW; if (x < 0) x += VW;
+      let y = (f.y + t * f.v - camY * 0.3) % VH; if (y < 0) y += VH;
+      ctx.globalAlpha = 0.18 + 0.14 * f.r;
+      ctx.fillRect(x, y, f.r * 1.6, f.r * 1.6);
+    }
+    ctx.globalAlpha = 1;
   }
 
   function drawFlag() {
@@ -1453,7 +1841,8 @@ function startBrowser() {
   function ease(cur, covered) { return cur + ((covered ? 0.16 : 1) - cur) * 0.22; }
 
   function drawTapeDeck() {
-    const W = 392, H = 56, x = (VW - W) / 2, y = 12;
+    const hud = game.level.def.hud || {};
+    const W = 392, H = 56, x = (VW - W) / 2, y = hud.deckY != null ? hud.deckY : 12;
     fx.deckA = ease(fx.deckA, behindPlayer(x, y, W, H));
     ctx.globalAlpha = fx.deckA;
     rr(x, y, W, H, 12); ctx.fillStyle = PAL.panel; ctx.fill();
@@ -1469,6 +1858,11 @@ function startBrowser() {
       sub = ((game.echo.frames.length - game.echo.i) * C.DT).toFixed(1) + ' s left';
     } else if (game.tape) {
       label = 'TAPE'; col = PAL.text; sub = game.tape.seconds.toFixed(1) + ' s saved' + (isEdited(game.tape) ? '  ·  edited' : '');
+    }
+    const picked = game.icicles[game.sel];
+    if (picked && !game.rec) {
+      label = 'ICICLE'; col = PAL.ice;
+      sub = picked.state === 'echo' ? 'rewinding' : picked.tape ? (picked.tape.length * C.DT).toFixed(1) + ' s fall saved' : 'has not fallen yet';
     }
     ctx.textAlign = 'left'; ctx.textBaseline = 'alphabetic';
     let lx = x + 16;
@@ -1524,7 +1918,8 @@ function startBrowser() {
     const text = note ? note.text : (game.level.def.hint ? game.level.def.hint(game) : '');
     if (!text) return;
     ctx.font = F.ui(15, 600);
-    const w = ctx.measureText(text).width + 34, h = 32, x = (VW - w) / 2, y = 78;
+    const hud = game.level.def.hud || {};
+    const w = ctx.measureText(text).width + 34, h = hud.hintH || 32, x = (VW - w) / 2, y = hud.hintY != null ? hud.hintY : 78;
     fx.hintA = ease(fx.hintA, behindPlayer(x, y, w, h));
     ctx.globalAlpha = fx.hintA;
     rr(x, y, w, h, 16); ctx.fillStyle = PAL.panel; ctx.fill();
@@ -1544,6 +1939,11 @@ function startBrowser() {
       { caps: ['Q'], text: 'reverse', color: PAL.rev, alpha: hasTape ? 1 : 0.4 },
       { caps: ['T'], text: 'restart', color: PAL.text, alpha: 0.9 },
     ];
+    if (game.icicles.length) {
+      const on = game.sel >= 0;
+      items.splice(5, 0, { caps: ['F'], text: on ? 'let go' : 'pick icicle', color: PAL.ice, alpha: 1, filled: on });
+      if (on) { items[3].text = 'drop it'; items[3].alpha = 1; items[4].text = 'send it up'; items[4].alpha = 1; }
+    }
     if (game.level.def.editor) items.push({ caps: ['TAB'], text: 'edit', color: PAL.flag, alpha: hasTape ? 1 : 0.4 });
     const gapCap = 4, gapText = 7, gapItem = 20;
     let total = 0;
@@ -1732,12 +2132,15 @@ function startBrowser() {
   function render(alpha) {
     const p = game.player, cam = game.cam;
     const camX = lerp(cam.px, cam.x, alpha), camY = lerp(cam.py, cam.y, alpha);
+    Object.assign(PAL, PAL_BASE, icy() ? PAL_ICE : null);
     ctx.setTransform(viewScale, 0, 0, viewScale, 0, 0);
     drawSky(camX, camY);
     ctx.save();
-    ctx.translate(-camX, -camY);
+    const sh = reduced || fx.shake <= 0 ? 0 : fx.shake * 14;       // a thump when an icicle lands
+    ctx.translate(-camX + Math.sin(clock * 90) * sh, -camY + Math.cos(clock * 77) * sh);
     drawTiles(camX, camY);
     drawSpikes(camX, camY);
+    drawIcicles(alpha);
     drawFlag();
     drawHazards();
     drawTrail();
@@ -1747,6 +2150,7 @@ function startBrowser() {
     const drawX = lerp(p.px, p.x, alpha), drawY = lerp(p.py, p.y, alpha);
     drawPlayer(drawX, drawY);
     ctx.restore();
+    if (icy()) drawSnow(camX, camY);
     pScreen = { x: drawX - camX, y: drawY - camY, w: p.w, h: p.h };
     if (building) drawBuilder();
     else {
