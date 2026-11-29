@@ -1556,6 +1556,74 @@ const ICE_ART = {
     '<path fill="#b79cff" d="M11 50h8l-1 8h-6z"/>'),
 };
 
+// A second look for the ice levels: chunky purple blocks, glassy ice with a diagonal shine, snow caps.
+// Drawn by hand on a 30 x 30 grid of plain rectangles so it stays crisp. These replace the first set.
+Object.assign(ICE_ART, {
+  // 30 x 30: a riveted purple panel, for rock next to open air
+  rock: svg(30, 30,
+    '<rect width="30" height="30" fill="#2a1454"/>' +
+    '<rect x="2" y="2" width="26" height="26" fill="#5b3aa0"/>' +
+    '<rect x="2" y="2" width="26" height="3" fill="#8162cc"/><rect x="2" y="2" width="3" height="26" fill="#7453c0"/>' +
+    '<rect x="2" y="25" width="26" height="3" fill="#3d2278"/><rect x="25" y="2" width="3" height="26" fill="#44287f"/>' +
+    '<rect x="9" y="9" width="12" height="12" fill="#472a8a"/><rect x="9" y="9" width="12" height="2" fill="#371d70"/><rect x="9" y="9" width="2" height="12" fill="#371d70"/>' +
+    '<rect x="13" y="13" width="4" height="4" fill="#2a1454"/>' +
+    '<rect x="5" y="5" width="2" height="2" fill="#c9b6ff"/><rect x="23" y="5" width="2" height="2" fill="#c9b6ff"/><rect x="5" y="23" width="2" height="2" fill="#a78ff0"/><rect x="23" y="23" width="2" height="2" fill="#a78ff0"/>'),
+  // 30 x 30: plain dark stone with a few bubbles, for rock deep inside a wall
+  rock2: svg(30, 30,
+    '<rect width="30" height="30" fill="#341a66"/>' +
+    '<rect y="14" width="30" height="2" fill="#2a1454"/><rect x="14" width="2" height="14" fill="#2a1454"/><rect x="6" y="16" width="2" height="14" fill="#2a1454"/><rect x="22" y="16" width="2" height="14" fill="#2a1454"/>' +
+    '<rect x="4" y="4" width="3" height="3" fill="#4a2a85"/><rect x="20" y="7" width="2" height="2" fill="#4a2a85"/><rect x="12" y="21" width="3" height="3" fill="#4a2a85"/><rect x="26" y="22" width="2" height="2" fill="#4a2a85"/>'),
+  // 30 x 30: the same panel under a cap of snow, for the top of a wall or floor
+  snowrock: svg(30, 30,
+    '<rect width="30" height="30" fill="#2a1454"/>' +
+    '<rect x="2" y="2" width="26" height="26" fill="#5b3aa0"/>' +
+    '<rect x="2" y="2" width="3" height="26" fill="#7453c0"/><rect x="2" y="25" width="26" height="3" fill="#3d2278"/><rect x="25" y="2" width="3" height="26" fill="#44287f"/>' +
+    '<rect x="9" y="13" width="12" height="9" fill="#472a8a"/><rect x="13" y="16" width="4" height="3" fill="#2a1454"/>' +
+    '<rect x="5" y="23" width="2" height="2" fill="#a78ff0"/><rect x="23" y="23" width="2" height="2" fill="#a78ff0"/>' +
+    '<rect width="30" height="7" fill="#f3fbff"/><rect y="7" width="30" height="2" fill="#bcd3ff"/>' +
+    '<rect x="2" y="7" width="7" height="3" fill="#f3fbff"/><rect x="13" y="7" width="9" height="2" fill="#f3fbff"/><rect x="25" y="7" width="5" height="4" fill="#f3fbff"/>' +
+    '<rect x="4" y="2" width="5" height="2" fill="#ffffff"/><rect x="18" y="1" width="7" height="2" fill="#ffffff"/>'),
+  // 30 x 30: a block of clear ice with a diagonal shine (slippery)
+  ice: svg(30, 30,
+    '<rect width="30" height="30" fill="#3f8fd0"/>' +
+    '<rect x="1" y="1" width="28" height="28" fill="#86d3f6"/>' +
+    '<rect x="1" y="1" width="28" height="3" fill="#eafcff"/><rect x="1" y="1" width="3" height="28" fill="#cdf3ff"/>' +
+    '<rect x="1" y="26" width="28" height="3" fill="#5aaee2"/><rect x="26" y="1" width="3" height="28" fill="#66b9e8"/>' +
+    '<path fill="#ffffff" opacity=".75" d="M6 21L21 6h4L6 25z"/><path fill="#ffffff" opacity=".5" d="M13 25l12-12v4l-8 8z"/><path fill="#ffffff" opacity=".6" d="M6 12l6-6h2L6 14z"/>'),
+  // 30 x 30: thin, cracked ice. A falling icicle goes straight through
+  cracked: svg(30, 30,
+    '<rect width="30" height="30" fill="#5aa0d8"/>' +
+    '<rect x="1" y="1" width="28" height="28" fill="#b9e8fb"/>' +
+    '<rect x="1" y="1" width="28" height="3" fill="#f4fdff"/><rect x="1" y="26" width="28" height="3" fill="#86c4ea"/>' +
+    '<path fill="#ffffff" opacity=".55" d="M5 20L19 6h3L5 23z"/>' +
+    '<path fill="none" stroke="#2c4f9e" stroke-width="1.8" stroke-linejoin="round" stroke-linecap="round" d="M15 2l-3 7 5 5-4 7 4 4-2 3M17 14l8 3M13 21l-9 2M12 9L5 6"/>'),
+  // 30 x 30: a block of ice that stacks (the sides run straight through)
+  iceblock: svg(30, 30,
+    '<rect width="30" height="30" fill="#3f8fd0"/>' +
+    '<rect x="2" width="26" height="30" fill="#86d3f6"/>' +
+    '<rect x="2" width="4" height="30" fill="#cdf3ff"/><rect x="24" width="4" height="30" fill="#66b9e8"/>' +
+    '<path fill="#ffffff" opacity=".75" d="M8 22L22 8h3L8 25z"/><path fill="#ffffff" opacity=".5" d="M8 10l5-5h2L8 12z"/>'),
+  // 30 x 30: frost spikes, sharp from 12 px down
+  spikes: svg(30, 30,
+    '<path fill="#2a1454" d="M0 30l5-20 5 14 5-18 5 18 5-14 5 20z"/>' +
+    '<path fill="#eafcff" d="M2 30l3-14 3 14zM11 30l4-18 4 18zM22 30l3-14 3 14z"/>' +
+    '<path fill="#86d3f6" d="M5 16l3 14H5zM15 12l4 18h-4zM25 16l3 14h-3z"/>' +
+    '<rect y="28" width="30" height="2" fill="#5b3aa0"/>'),
+  // 30 x 60: an icicle. The flat, snowy top is what you stand on
+  icicle: svg(30, 60,
+    '<path fill="#2a1454" d="M0 0h30v28l-7 19-4 13h-8l-4-13-7-19z"/>' +
+    '<path fill="#86d3f6" d="M2 2h26v25l-7 19-3 12h-6l-3-12-7-19z"/>' +
+    '<path fill="#cdf3ff" d="M2 2h12v56h-2l-3-12-7-19z"/>' +
+    '<path fill="#5aaee2" d="M23 9h5v18l-7 19-3 12h-1l2-14 4-17z"/>' +
+    '<rect x="2" y="2" width="26" height="6" fill="#f3fbff"/><rect x="2" y="8" width="26" height="2" fill="#bcd3ff"/>' +
+    '<path fill="#ffffff" opacity=".8" d="M6 30l8-9v4l-8 9z"/><path fill="#ffffff" opacity=".6" d="M10 43l4-5v4l-3 4z"/>'),
+  // 30 x 30: deep water
+  water: svg(30, 30,
+    '<rect width="30" height="30" fill="#3566c8"/>' +
+    '<path fill="#4f86e0" d="M0 6c5-3 10-3 15 0s10 3 15 0v8c-5 3-10 3-15 0s-10-3-15 0z"/>' +
+    '<path fill="#9cc4ff" opacity=".5" d="M0 21c5-2 10-2 15 0s10 2 15 0v3c-5 2-10 2-15 0s-10-2-15 0z"/>'),
+});
+
 const API = { CONFIG, MAX_FRAMES, LEVELS, TapeOps, parseLevel, moveBody, onGround, overlapsSolid, touchingSpikes, createGame, resetLevel, stepGame, previewEcho, makeTape, editTape, applyEdit, newEdit, isEdited, EDIT_SPEEDS, stepHazards, hazardHit, missileCountdown, FIRE_R, ICICLE_SHAKE, onIce, ICE_ART, timeline, stepTime, pickObj, MELT, POOL_N, POOL_SOLID, BALL_N, BALL_BIG, BALL_SMALL, DRIP_N, REACH };
 if (typeof module !== 'undefined' && module.exports) module.exports = API;
 
@@ -1579,9 +1647,9 @@ function startBrowser() {
   // Levels with  theme: 'ice'  swap in these colours.
   const PAL_BASE = Object.assign({}, PAL);
   const PAL_ICE = {
-    skyTop: '#051222', skyMid: '#0e2c50', skyLow: '#2a6788',
-    ridgeFar: '#113058', ridgeNear: '#0b2140',
-    rock: '#081629', rockFace: '#123056', rim: '#eaf9ff', glow: '140,220,255',
+    skyTop: '#5a48b0', skyMid: '#9483de', skyLow: '#dccbf7',
+    ridgeFar: '#8573d4', ridgeNear: '#6a55bd',
+    rock: '#341a66', rockFace: '#5b3aa0', rim: '#f3fbff', glow: '200,220,255',
   };
   const icy = () => game.level.def.theme === 'ice';
   const ART = {};
@@ -2096,6 +2164,10 @@ function startBrowser() {
         if (L.ice[r][c]) {                                            // slippery or cracked ice
           if (!sprite(L.ice[r][c] === 1 ? 'ice' : 'cracked', x, y, T + 0.5, T + 0.6)) { ctx.fillStyle = L.ice[r][c] === 1 ? '#6fc3ec' : '#a9dcf2'; ctx.fillRect(x, y, T + 0.5, T + 0.6); }
           continue;
+        }
+        if (icy()) {                                                   // ice levels: every rock tile is a block (snow-capped on top, plain deep inside)
+          const open = !L.solid(c - 1, r) || !L.solid(c + 1, r) || !L.solid(c, r + 1);
+          if (sprite(!L.solid(c, r - 1) ? 'snowrock' : open || hash(c, r) % 7 === 0 ? 'rock' : 'rock2', x, y, T + 0.5, T + 0.6)) continue;
         }
         if (!L.solid(c - 1, r)) { ctx.fillStyle = PAL.rockFace; ctx.fillRect(x, y, 4, T + 0.6); }
         if (!L.solid(c + 1, r)) { ctx.fillStyle = PAL.rockFace; ctx.fillRect(x + T - 4, y, 4, T + 0.6); }
