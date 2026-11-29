@@ -2242,10 +2242,17 @@ function startBrowser() {
         ctx.strokeStyle = PAL.ice; ctx.globalAlpha = 0.45 + (reduced ? 0 : Math.sin(clock * 3) * 0.15); ctx.lineWidth = 1; ctx.setLineDash([2, 4]);
         rr(x - 3, y - 3, ic.w + 6, ic.h + 6, 5); ctx.stroke(); ctx.setLineDash([]); ctx.globalAlpha = 1;
       }
-      if (ic === picked && ic.tape) {                                // the path it took
-        ctx.strokeStyle = PAL.ice; ctx.globalAlpha = 0.5; ctx.lineWidth = 1.5; ctx.setLineDash([4, 4]);
-        ctx.beginPath(); ctx.moveTo(ic.x + ic.w / 2, ic.home); ctx.lineTo(ic.x + ic.w / 2, ic.home + ic.cum[ic.tape.length] + ic.H); ctx.stroke();
-        ctx.setLineDash([]); ctx.globalAlpha = 1;
+      if (ic === picked && ic.tape) {                                // its recording: a dot per tick (wide gaps mean fast), and where it hung and landed
+        const cx = ic.x + ic.w / 2, n = ic.tape.length;
+        ctx.strokeStyle = PAL.ice; ctx.lineWidth = 1.5; ctx.setLineDash([4, 3]); ctx.globalAlpha = 0.6;
+        rr(ic.x + 1, ic.home + 1, ic.w - 2, ic.H - 2, 4); ctx.stroke();
+        rr(ic.x + 1, ic.home + ic.cum[n] + 1, ic.w - 2, ic.H - 2, 4); ctx.stroke();
+        ctx.setLineDash([]);
+        for (let k = 0; k <= n; k++) {
+          ctx.globalAlpha = k <= ic.at ? 0.95 : 0.35; ctx.fillStyle = k <= ic.at ? PAL.ice : PAL.text;
+          ctx.beginPath(); ctx.arc(cx, ic.home + ic.cum[k] + ic.H + 5, 2.2, 0, Math.PI * 2); ctx.fill();
+        }
+        ctx.globalAlpha = 1;
       }
     });
     if (picked) brackets(lerp(picked.px != null ? picked.px : picked.x, picked.x, alpha), lerp(picked.py != null ? picked.py : picked.y, picked.y, alpha), picked.w, Math.max(picked.h, 4));
@@ -2260,33 +2267,43 @@ function startBrowser() {
       if (best) keycap(best.kind === 'pool' ? clamp(cx, best.x + 14, best.x + best.w - 14) : best.x + best.w + 14, best.kind === 'pool' ? best.y - 16 : best.y + 12, game.level.def.noTape ? 'R' : 'F', game.level.def.noTape ? PAL.rec : PAL.ice, false, 0.9);
     }
   }
-  // The time slider: sits where the tape deck is while time is paused.
+  // The time slider, drawn like the motion editor's clip strip: one bar per recorded tick (tall = fast),
+  // bright up to the playhead. It sits where the tape deck is while time is paused.
   function drawSlider() {
-    const o = game.scrub.o, b = sliderBox(), tl = timeline(o);
-    const X = (at) => b.tx + (b.tw * at) / tl.span, cy = b.ty + b.th / 2;
+    const o = game.scrub.o, b = sliderBox(), tl = timeline(o), n = tl.span;
+    const X = (at) => b.tx + (b.tw * at) / n;
+    const sy = b.y + 7, sh = 28, step = b.tw / n;
     rr(b.x, b.y, b.W, b.H, 12); ctx.fillStyle = PAL.panel; ctx.fill();
     ctx.strokeStyle = PAL.rec; ctx.lineWidth = 1.5; ctx.stroke();
     ctx.textAlign = 'left'; ctx.textBaseline = 'alphabetic';
-    if (reduced || (clock * 2.4) % 1 < 0.62) { ctx.fillStyle = PAL.rec; ctx.beginPath(); ctx.arc(b.x + 19, b.y + 20, 5, 0, Math.PI * 2); ctx.fill(); }
-    ctx.font = F.ui(13, 700); ctx.fillStyle = PAL.rec; ctx.fillText('REC', b.x + 29, b.y + 25);
-    ctx.font = F.ui(10, 700); ctx.fillStyle = PAL.ice; ctx.fillText(tl.name, b.x + 14, b.y + 42);
-    rr(b.tx, b.ty, b.tw, b.th, 5); ctx.fillStyle = PAL.faint; ctx.fill();
-    if (o.kind === 'pool') { rr(b.tx, b.ty, X(POOL_SOLID) - b.tx, b.th, 5); ctx.fillStyle = 'rgba(234,249,255,0.55)'; ctx.fill(); }
-    if (tl.meltFrom >= 0) { rr(X(tl.meltFrom), b.ty, b.tx + b.tw - X(tl.meltFrom), b.th, 5); ctx.fillStyle = 'rgba(255,107,107,0.5)'; ctx.fill(); }
-    if (tl.at > 0) { rr(b.tx, b.ty + 2, Math.max(4, X(tl.at) - b.tx), b.th - 4, 3); ctx.fillStyle = PAL.ice; ctx.globalAlpha = 0.6; ctx.fill(); ctx.globalAlpha = 1; }
+    if (reduced || (clock * 2.4) % 1 < 0.62) { ctx.fillStyle = PAL.rec; ctx.beginPath(); ctx.arc(b.x + 19, b.y + 17, 5, 0, Math.PI * 2); ctx.fill(); }
+    ctx.font = F.ui(13, 700); ctx.fillStyle = PAL.rec; ctx.fillText('REC', b.x + 29, b.y + 22);
+    ctx.font = F.ui(10, 700); ctx.fillStyle = PAL.ice; ctx.fillText(tl.name, b.x + 14, b.y + 37);
+    ctx.font = F.ui(9, 600); ctx.fillStyle = PAL.dim; ctx.fillText('tick ' + tl.at + ' of ' + n, b.x + 14, b.y + 49);
+    rr(b.tx - 5, sy - 2, b.tw + 10, sh + 4, 6); ctx.fillStyle = 'rgba(18,15,42,0.96)'; ctx.fill();
+    const tape = o.kind === 'icicle' && o.tape ? o.tape : null;
+    let top = 1;
+    if (tape) for (const d of tape) top = Math.max(top, Math.abs(d));
+    for (let i = 0; i < n; i++) {
+      const melt = tl.meltFrom >= 0 && i >= tl.meltFrom;
+      const v = tape && i < tape.length ? Math.abs(tape[i]) / top : melt ? 0.45 : 0.6;
+      const hh = 4 + (sh - 6) * v, done = i < tl.at;
+      ctx.fillStyle = melt ? (done ? PAL.rec : 'rgba(255,107,107,0.3)') : o.kind === 'pool' && i < POOL_SOLID ? (done ? '#eaf9ff' : 'rgba(234,249,255,0.35)') : (done ? PAL.ice : 'rgba(246,234,216,0.16)');
+      ctx.fillRect(b.tx + i * step + 0.5, sy + sh - 1 - hh, Math.max(1, step - 1.2), hh);
+    }
     ctx.font = F.ui(9, 600);
     let lastX = -999;
     tl.marks.forEach((m, i) => {
       const x = X(m.at), hot = tl.meltFrom >= 0 && m.at > tl.meltFrom;
       ctx.fillStyle = hot ? PAL.rec : PAL.text; ctx.globalAlpha = 0.9;
-      ctx.fillRect(x - 0.5, b.ty - 3, 1, b.th + 6);
+      ctx.fillRect(x - 0.5, sy - 2, 1, sh + 4);
       const label = hot ? 'gone for good' : m.name, w = ctx.measureText(label).width;
       const lx = clamp(x - w / 2, b.tx - 6, b.tx + b.tw + 6 - w);
-      if (lx > lastX + 6 || i === tl.marks.length - 1) { ctx.textAlign = 'left'; ctx.fillText(label, lx, b.ty + b.th + 14); lastX = lx + w; }
+      if (lx > lastX + 6 || i === tl.marks.length - 1) { ctx.textAlign = 'left'; ctx.fillText(label, lx, sy + sh + 14); lastX = lx + w; }
       ctx.globalAlpha = 1;
     });
-    ctx.beginPath(); ctx.arc(X(tl.at), cy, 7.5, 0, Math.PI * 2); ctx.fillStyle = '#fff'; ctx.fill();
-    ctx.strokeStyle = tl.meltFrom >= 0 && tl.at > tl.meltFrom ? PAL.rec : PAL.ice; ctx.lineWidth = 2.5; ctx.stroke();
+    ctx.fillStyle = '#fff'; ctx.fillRect(X(tl.at) - 1.5, sy - 4, 3, sh + 8);        // the playhead
+    ctx.beginPath(); ctx.arc(X(tl.at), sy - 4, 4, 0, Math.PI * 2); ctx.fill();
   }
   const flakes = (() => {
     const list = [];
