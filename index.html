@@ -1634,9 +1634,7 @@ function startBrowser() {
   }
   // Where the time slider panel sits on screen (it takes the tape deck's place while time is paused).
   function sliderBox() {
-    const hud = game.level.def.hud || {};
-    const W = 560, H = 56, x = (VW - W) / 2, y = hud.deckY != null ? hud.deckY : 12;
-    return { x, y, W, H, tx: x + 118, tw: W - 118 - 22, ty: y + 21, th: 10 };
+    return { x: 34, y: 398, W: 612, H: 56, tx: 40, tw: 600, ty: 404, th: 44 };      // the strip in the ice editor
   }
   // Is this screen point on the slider panel? Returns the fraction along the track if it is on the track row, -1 if on the panel but off the track, null if elsewhere.
   function sliderAt(q) {
@@ -2682,6 +2680,101 @@ function startBrowser() {
     tips.forEach((tip, i) => ctx.fillText(tip, px + 18, py + ph + 28 + i * 20));
   }
 
+  // The time slider, shown the way the motion editor is: the cave in a preview monitor (paused, with the
+  // picked thing where its time now is), its recording as a strip of bars, and the keys top right.
+  function drawIceEditor(camX, camY, alpha, drawX, drawY) {
+    const o = game.scrub.o, tl = timeline(o), n = tl.span, noTape = !!game.level.def.noTape;
+    const what = tl.name.toLowerCase();
+    ctx.fillStyle = 'rgba(8,6,20,0.86)'; ctx.fillRect(0, 0, VW, VH);
+    ctx.textAlign = 'left'; ctx.textBaseline = 'alphabetic';
+    ctx.font = F.dot(30); ctx.fillStyle = PAL.text; ctx.fillText('ICE EDITOR', 40, 56);
+    const tw = ctx.measureText('ICE EDITOR').width;
+    if (reduced || (clock * 2.4) % 1 < 0.62) { ctx.fillStyle = PAL.rec; ctx.beginPath(); ctx.arc(40 + tw + 22, 45, 6, 0, Math.PI * 2); ctx.fill(); }
+    ctx.font = F.ui(14, 700); ctx.fillStyle = PAL.rec; ctx.fillText('REC', 40 + tw + 34, 51);
+    ctx.font = F.ui(13, 500); ctx.fillStyle = PAL.dim; ctx.fillText('Slide the ' + what + ' through its time like a clip. The game is paused.', 40, 78);
+
+    // Preview monitor: the cave itself, small, exactly as it now stands.
+    const mx = 40, my = 94, mw = 600, mh = 286, k = mh / VH;
+    rr(mx, my, mw, mh, 14); ctx.fillStyle = 'rgba(18,15,42,0.96)'; ctx.fill();
+    ctx.save();
+    rr(mx, my, mw, mh, 14); ctx.clip();
+    ctx.translate(mx + (mw - VW * k) / 2, my); ctx.scale(k, k);
+    ctx.beginPath(); ctx.rect(0, 0, VW, VH); ctx.clip();
+    drawSky(camX, camY);
+    ctx.translate(-camX, -camY);
+    drawTiles(camX, camY); drawSpikes(camX, camY); drawThings(alpha); drawFlag(); drawPlayer(drawX, drawY);
+    ctx.restore();
+    ctx.globalAlpha = 1; ctx.setLineDash([]);
+    rr(mx, my, mw, mh, 14); ctx.strokeStyle = PAL.rec; ctx.lineWidth = 2; ctx.stroke();
+    ctx.textAlign = 'left'; ctx.textBaseline = 'alphabetic';
+    ctx.font = F.ui(10, 700); ctx.fillStyle = PAL.dim; ctx.fillText('PREVIEW  ·  the cave, paused', mx + 14, my + 20);
+    const says = game.note ? game.note.text : (game.level.def.hint ? game.level.def.hint(game) : '');
+    if (says) {
+      ctx.font = F.ui(12, 600);
+      const sw = ctx.measureText(says).width;
+      rr(mx + 8, my + mh - 30, sw + 16, 22, 8); ctx.fillStyle = 'rgba(8,6,20,0.8)'; ctx.fill();
+      ctx.fillStyle = PAL.text; ctx.fillText(says, mx + 16, my + mh - 14);
+    }
+
+    // The strip: one bar per tick of its time, tall = fast. Bright bars are behind the playhead.
+    const bx = 40, by = 404, bw = 600, bh = 44, step = bw / n;
+    ctx.font = F.ui(10, 700); ctx.fillStyle = PAL.dim; ctx.textAlign = 'left';
+    ctx.fillText('TIME  ·  tick ' + tl.at + ' of ' + n, bx, by - 6);
+    rr(bx - 6, by, bw + 12, bh, 8); ctx.fillStyle = 'rgba(18,15,42,0.96)'; ctx.fill(); ctx.strokeStyle = PAL.line; ctx.lineWidth = 1; ctx.stroke();
+    const tape = o.kind === 'icicle' && o.tape ? o.tape : null;
+    let top = 1;
+    if (tape) for (const d of tape) top = Math.max(top, Math.abs(d));
+    for (let i = 0; i < n; i++) {
+      const melt = tl.meltFrom >= 0 && i >= tl.meltFrom;
+      const v = tape && i < tape.length ? Math.abs(tape[i]) / top : melt ? 0.45 : 0.6;
+      const hh = 4 + (bh - 14) * v, done = i < tl.at;
+      ctx.fillStyle = melt ? (done ? PAL.rec : 'rgba(255,107,107,0.28)') : (done ? PAL.flag : 'rgba(246,234,216,0.16)');
+      ctx.fillRect(bx + i * step + 0.5, by + bh - 5 - hh, Math.max(1, step - 1.5), hh);
+    }
+    ctx.font = F.ui(9, 600);
+    let lastX = -999;
+    tl.marks.forEach((m, i) => {                                    // the notches, named along the top edge
+      const x = bx + m.at * step, hot = tl.meltFrom >= 0 && m.at > tl.meltFrom;
+      const label = hot ? 'gone for good' : m.name, w = ctx.measureText(label).width;
+      const lx = clamp(x - w / 2, bx + 124, bx + bw - w);
+      ctx.fillStyle = hot ? PAL.rec : PAL.dim;
+      ctx.fillRect(x - 0.5, by, 1, 6);
+      if (lx > lastX + 8) { ctx.fillText(label, lx, by - 6); lastX = lx + w; }
+    });
+    ctx.fillStyle = PAL.text; ctx.fillRect(bx + tl.at * step - 1.5, by - 2, 3, bh + 4);     // the playhead
+
+    // What state it is in.
+    const cy = 466, cw = 192;
+    let state = '';
+    if (o.kind === 'icicle') { const fall = o.tape.length; state = tl.at === 0 ? 'hanging' : tl.at < fall ? 'in the air' : tl.at === fall ? 'landed' : tl.at >= n ? 'gone for good' : 'melting'; }
+    else if (o.kind === 'block') state = tl.at === 0 ? 'frozen' : tl.at >= n ? 'gone for good' : 'melting';
+    else if (o.kind === 'pool') state = tl.at <= POOL_SOLID ? 'frozen solid' : 'water';
+    else state = tl.at + ' of ' + n;
+    const danger = tl.meltFrom >= 0 && tl.at > tl.meltFrom;
+    chip(40, cy, cw, 'TIME', 'tick ' + tl.at + ' of ' + n, tl.at !== game.scrub.from);
+    chip(40 + (cw + 12), cy, cw, 'STATE', state, danger);
+    chip(40 + (cw + 12) * 2, cy, cw, 'RIDER', game.scrub.rider === o ? 'you go with it' : 'nobody on it', game.scrub.rider === o);
+
+    // Keys, top right.
+    const rows = [[['A', 'D'], 'slide its time'], [['W'], 'next piece of ice'], [[noTape ? 'R' : 'F'], 'back to the game']];
+    const px = 664, py = 24, pw = 272, ph = 50 + rows.length * 31;
+    rr(px, py, pw, ph, 14); ctx.fillStyle = 'rgba(18,15,42,0.96)'; ctx.fill();
+    ctx.strokeStyle = PAL.line; ctx.lineWidth = 1; ctx.stroke();
+    ctx.font = F.ui(11, 700); ctx.fillStyle = PAL.dim; ctx.textAlign = 'left'; ctx.textBaseline = 'alphabetic';
+    ctx.fillText('EDITOR KEYS', px + 18, py + 28);
+    rows.forEach((row, i) => {
+      const ry = py + 56 + i * 31;
+      let x = px + 18;
+      for (const c of row[0]) { const cwid = capWidth(c); keycap(x + cwid / 2, ry, c, PAL.flag, false, 1); x += cwid + 4; }
+      ctx.font = F.ui(13, 500); ctx.fillStyle = PAL.text; ctx.textAlign = 'left'; ctx.textBaseline = 'middle';
+      ctx.fillText(row[1], px + 92, ry + 0.5);
+    });
+    ctx.textBaseline = 'alphabetic';
+    ctx.font = F.ui(12, 500); ctx.fillStyle = PAL.dim;
+    const tips = ['A is the past, D is the future.', 'Stand on it first and you go with it.', 'Back in the game, time runs on from here.', 'Red means melting: gone for good.'];
+    tips.forEach((tip, i) => ctx.fillText(tip, px + 18, py + ph + 28 + i * 20));
+  }
+
   function clearTime() {
     const s = game.clearTicks * C.DT, m = Math.floor(s / 60), r = s - m * 60;
     return m + ':' + (r < 10 ? '0' : '') + r.toFixed(1);
@@ -2730,14 +2823,10 @@ function startBrowser() {
     if (building) drawBuilder();
     else {
       drawCorner();
-      if (game.scrub) {                             // recording a piece of ice: a red frame round the screen
-        ctx.strokeStyle = PAL.rec; ctx.lineWidth = 4; ctx.globalAlpha = reduced ? 0.9 : 0.65 + Math.sin(clock * 5) * 0.25;
-        ctx.strokeRect(5, 5, VW - 10, VH - 10); ctx.globalAlpha = 1;
-        drawSlider();
-      } else drawTapeDeck();
-      drawHint();
-      drawLegend();
+      if (!game.scrub) drawTapeDeck();
+      if (!game.scrub) { drawHint(); drawLegend(); }           // the ice editor shows its own hint and keys
       if (editing && game.tape) drawEditor();
+      if (game.scrub) drawIceEditor(camX, camY, alpha, drawX, drawY);   // the time slider, shown as an editor
     }
     if (!started) drawCard(C.TITLE, ['Record yourself. Play it back wrong.', 'R records your next 3 seconds.  E replays it.  Q plays it backwards.'], 'Click to start');
     else if (paused) drawCard('PAUSED', ['Click the game to carry on.'], null);
