@@ -429,23 +429,23 @@ const LEVELS = [
       if (sc) {
         const o = sc.o;
         if (o.kind === 'icicle' && o.smash.length && o.at === o.smash[0].k) return 'The ice is whole again. Press R now and it sets down gently.';
-        if (o.kind === 'icicle' && o.smash.length) return o.at > o.smash[0].k ? 'Hold A. It stops by itself where the ice mends.' : 'Too high: from here it falls and breaks the ice again. D takes it back down.';
-        if (o.kind === 'icicle') return o.melt > 0 ? 'Let go of it melted and it is gone for good.' : 'A / D slide its time. R lets go, and time runs on from there.';
-        if (o.kind === 'block') return 'Hold D to melt it. Meltwater fills the pit. R lets go.';
-        return 'Hold A. Left is colder. R lets go.';
+        if (o.kind === 'icicle' && o.smash.length) return o.at > o.smash[0].k ? 'Hold 3 to crop the end. It stops by itself where the ice mends.' : 'Too high: from here it falls and breaks the ice again. 4 brings it back down.';
+        if (o.kind === 'icicle') return o.melt > 0 ? 'Let go of it melted and it is gone for good.' : '3 / 4 crop the end of its fall. R lets go, and time runs on from there.';
+        if (o.kind === 'block') return 'Hold 4 to melt it. Meltwater fills the pit. R lets go.';
+        return 'Hold 3 to freeze it. R lets go.';
       }
       if (!p.grounded) return '';
       if (col < 13) {                                                 // room 1
         if (lift.state === 'gone') return gone;
         if (busy(lift)) return on(lift) ? 'It will not wait. Step off.' : 'Stand clear.';
         if (!lift.tape) return 'Set the icicle off, then step back.';
-        return on(lift) ? 'Press R to record it, then slide its time.' : 'The tunnel is too high to jump. The icicle remembers being higher.';
+        return on(lift) ? 'Press R to record it, then crop its fall.' : 'The tunnel is too high to jump. The icicle remembers being higher.';
       }
       if (col < 37) {                                                 // room 2
         if (col > 30.5) return 'Onwards.';
         if (hammer.state === 'gone') return gone;
         if (busy(hammer)) return 'Stand clear.';
-        if (!L.ice[13][20]) return 'Press R (it picks the icicle), then hold A: what it broke mends as it rises.';
+        if (!L.ice[13][20]) return 'Press R (it picks the icicle), then hold 3: what it broke mends as it rises.';
         if (hammer.state === 'rest') return 'Set down gently, thin ice holds. Hop over.';
         return hammer.tape ? 'From up there it only falls again. Let it, then stop where the ice mends.' : 'Thin ice. Mind what hangs over it.';
       }
@@ -905,7 +905,8 @@ function newIcicle(c, r) {
     cum: null,         // running total of the tape: cum[k] is how far below home it is after k ticks
     smash: [],         // cracked ice it broke on the way: { k: after this many ticks, cells }
     rec: null, recSmash: null,   // set while a fall is being recorded
-    at: 0,             // where it is on its tape (0 hanging ... tape.length landed)
+    at: 0,             // where it is on its tape (0 hanging ... tape.length landed): the cropped end of its recording
+    a: 0,              // the cropped start of its recording: it cannot be wound back past this
     melt: 0,           // 0 ... MELT, only once it has landed
     twin: null,        // its other half, for a linked pair
   };
@@ -942,6 +943,7 @@ function dropIcicle(g, ic) {
   const more = (ic.state === 'rest' || ic.resume) && !!ic.tape;   // carrying on from part way: keep the tape up to here
   ic.rec = more ? ic.tape.slice(0, ic.at) : []; ic.recSmash = more ? ic.smash.filter((ev) => ev.k < ic.at) : [];
   ic.resume = false;
+  if (!more) ic.a = 0;                                              // a fresh fall is a fresh, uncropped recording
   ic.state = 'fall'; ic.vy = 0;
   g.events.push({ type: 'iceFall', x: ic.x + ic.w / 2, y: ic.y });
 }
@@ -997,7 +999,7 @@ function timeline(o) {
     for (const ev of o.smash) marks.push({ at: ev.k, name: 'ice breaks' });
     marks.push({ at: n, name: 'landed' });
     if (!o.twin) marks.push({ at: n + MELT, name: 'melted' });
-    return { span: n + (o.twin ? 0 : MELT), at: o.at + o.melt, marks, meltFrom: o.twin ? -1 : n, name: o.twin ? 'TWIN ICICLE' : 'ICICLE' };
+    return { span: n + (o.twin ? 0 : MELT), at: o.at + o.melt, from: Math.min(o.a || 0, o.at), marks, meltFrom: o.twin ? -1 : n, name: o.twin ? 'TWIN ICICLE' : 'ICICLE' };
   }
   if (o.kind === 'block') return { span: MELT, at: o.at, marks: [{ at: 0, name: 'frozen' }, { at: MELT, name: 'melted' }], meltFrom: 0, name: 'ICE BLOCK' };
   if (o.kind === 'pool') return { span: POOL_N, at: o.at, marks: [{ at: 0, name: 'ice' }, { at: POOL_SOLID, name: 'thaws' }, { at: POOL_N, name: 'water' }], meltFrom: -1, name: 'POOL' };
@@ -1173,6 +1175,13 @@ function stepScrub(g, inp) {
   if (inp.pick || inp.select) { pickObj(g, inp); return; }
   if (inp.jumpPressed) { pickObj(g, { next: true }); return; }
   const tl = timeline(o), now = tl.at, dir = (inp.right ? 1 : 0) - (inp.left ? 1 : 0);
+  const din = (inp.cropLater ? 1 : 0) - (inp.cropEarlier ? 1 : 0);    // 1 / 2: crop the start of an icicle's recording
+  sc.holdIn = din === 0 ? 0 : (sc.holdIn || 0) + 1;
+  if (din !== 0 && o.kind === 'icicle' && (sc.holdIn === 1 || (sc.holdIn > 14 && sc.holdIn % 2 === 0))) {
+    const a = clamp((o.a || 0) + din, 0, Math.min(now, o.tape.length));
+    if (a !== o.a) { o.a = a; sc.moved = true; g.events.push({ type: 'scrub', at: a, span: tl.span, dir: din }); }
+    return;
+  }
   let goal = null, most = 1;
   if (inp.scrubTo != null) { goal = Math.round(clamp(inp.scrubTo, 0, 1) * tl.span); most = 6; }
   else if (dir === 0) { sc.hold = 0; sc.latch = 0; sc.warned = false; }
@@ -1183,7 +1192,7 @@ function stepScrub(g, inp) {
     if (held === 0 || (held >= 14 && held % 2 === 0)) goal = now + dir;
   }
   if (goal == null) return;
-  goal = clamp(goal, 0, tl.span);
+  goal = clamp(goal, tl.from || 0, tl.span);                         // not back past the cropped start
   if (goal === now) return;
   const d = goal > now ? 1 : -1;
   let moved = 0;
@@ -1606,7 +1615,8 @@ function startBrowser() {
   const KEYS = {
     KeyA: 'left', ArrowLeft: 'left', KeyD: 'right', ArrowRight: 'right',
     Space: 'jump', KeyW: 'jump', ArrowUp: 'jump',
-    KeyR: 'rec', KeyE: 'fwd', KeyQ: 'rev', KeyT: 'restart', KeyM: 'mute', Enter: 'next', KeyL: 'build', KeyF: 'select',
+    KeyR: 'rec', KeyE: 'fwd', KeyQ: 'rev', KeyT: 'restart', KeyM: 'mute', Enter: 'next', KeyL: 'build', KeyF: 'select', Digit1: 'cropIn1', Digit2: 'cropIn2', Digit3: 'left', Digit4: 'right',     // the ice editor: 1 / 2 crop the start, 3 / 4 crop the end (same as A / D)
+   
   };
   const down = new Set(), pressed = new Set();
   let picked = null;        // where the last click landed, in level pixels (picks a thing to bend the time of)
@@ -1626,6 +1636,7 @@ function startBrowser() {
       jumpPressed: pressed.has('jump'), rec: pressed.has('rec'),
       fwd: pressed.has('fwd'), rev: pressed.has('rev'), restart: pressed.has('restart'),
       select: pressed.has('select'), pick: picked,
+      cropEarlier: held('cropIn1') || pressed.has('cropIn1'), cropLater: held('cropIn2') || pressed.has('cropIn2'),
     };
     if (scrubTo != null) inp.scrubTo = scrubTo;
     picked = null;
@@ -2691,7 +2702,7 @@ function startBrowser() {
     const tw = ctx.measureText('ICE EDITOR').width;
     if (reduced || (clock * 2.4) % 1 < 0.62) { ctx.fillStyle = PAL.rec; ctx.beginPath(); ctx.arc(40 + tw + 22, 45, 6, 0, Math.PI * 2); ctx.fill(); }
     ctx.font = F.ui(14, 700); ctx.fillStyle = PAL.rec; ctx.fillText('REC', 40 + tw + 34, 51);
-    ctx.font = F.ui(13, 500); ctx.fillStyle = PAL.dim; ctx.fillText('Slide the ' + what + ' through its time like a clip. The game is paused.', 40, 78);
+    ctx.font = F.ui(13, 500); ctx.fillStyle = PAL.dim; ctx.fillText('Cut the ' + what + "'s recording like a clip. The game is paused.", 40, 78);
 
     // Preview monitor: the cave itself, small, exactly as it now stands.
     const mx = 40, my = 94, mw = 600, mh = 286, k = mh / VH;
@@ -2719,7 +2730,7 @@ function startBrowser() {
     // The strip: one bar per tick of its time, tall = fast. Bright bars are behind the playhead.
     const bx = 40, by = 404, bw = 600, bh = 44, step = bw / n;
     ctx.font = F.ui(10, 700); ctx.fillStyle = PAL.dim; ctx.textAlign = 'left';
-    ctx.fillText('TIME  ·  tick ' + tl.at + ' of ' + n, bx, by - 6);
+    ctx.fillText('CROP  ·  frames ' + (tl.from || 0) + ' to ' + tl.at + ' of ' + n, bx, by - 6);
     rr(bx - 6, by, bw + 12, bh, 8); ctx.fillStyle = 'rgba(18,15,42,0.96)'; ctx.fill(); ctx.strokeStyle = PAL.line; ctx.lineWidth = 1; ctx.stroke();
     const tape = o.kind === 'icicle' && o.tape ? o.tape : null;
     let top = 1;
@@ -2727,7 +2738,7 @@ function startBrowser() {
     for (let i = 0; i < n; i++) {
       const melt = tl.meltFrom >= 0 && i >= tl.meltFrom;
       const v = tape && i < tape.length ? Math.abs(tape[i]) / top : melt ? 0.45 : 0.6;
-      const hh = 4 + (bh - 14) * v, done = i < tl.at;
+      const hh = 4 + (bh - 14) * v, done = i >= (tl.from || 0) && i < tl.at;
       ctx.fillStyle = melt ? (done ? PAL.rec : 'rgba(255,107,107,0.28)') : (done ? PAL.flag : 'rgba(246,234,216,0.16)');
       ctx.fillRect(bx + i * step + 0.5, by + bh - 5 - hh, Math.max(1, step - 1.5), hh);
     }
@@ -2741,7 +2752,8 @@ function startBrowser() {
       ctx.fillRect(x - 0.5, by, 1, 6);
       if (lx > lastX + 8) { ctx.fillText(label, lx, by - 6); lastX = lx + w; }
     });
-    ctx.fillStyle = PAL.text; ctx.fillRect(bx + tl.at * step - 1.5, by - 2, 3, bh + 4);     // the playhead
+    ctx.fillStyle = PAL.text; ctx.fillRect(bx + tl.at * step - 1.5, by - 2, 3, bh + 4);     // the end of the kept part: where the thing is now
+    ctx.fillRect(bx + (tl.from || 0) * step - 1.5, by - 2, 3, bh + 4);                        // and the start
 
     // What state it is in.
     const cy = 466, cw = 192;
@@ -2751,12 +2763,12 @@ function startBrowser() {
     else if (o.kind === 'pool') state = tl.at <= POOL_SOLID ? 'frozen solid' : 'water';
     else state = tl.at + ' of ' + n;
     const danger = tl.meltFrom >= 0 && tl.at > tl.meltFrom;
-    chip(40, cy, cw, 'TIME', 'tick ' + tl.at + ' of ' + n, tl.at !== game.scrub.from);
+    chip(40, cy, cw, 'CROP', (tl.at - (tl.from || 0)) + ' of ' + n + ' frames', tl.at !== game.scrub.from || (tl.from || 0) > 0);
     chip(40 + (cw + 12), cy, cw, 'STATE', state, danger);
     chip(40 + (cw + 12) * 2, cy, cw, 'RIDER', game.scrub.rider === o ? 'you go with it' : 'nobody on it', game.scrub.rider === o);
 
     // Keys, top right.
-    const rows = [[['A', 'D'], 'slide its time'], [['W'], 'next piece of ice'], [[noTape ? 'R' : 'F'], 'back to the game']];
+    const rows = [[['1', '2'], 'crop the start'], [['3', '4'], 'crop the end'], [['W'], 'next piece of ice'], [[noTape ? 'R' : 'F'], 'back to the game']];
     const px = 664, py = 24, pw = 272, ph = 50 + rows.length * 31;
     rr(px, py, pw, ph, 14); ctx.fillStyle = 'rgba(18,15,42,0.96)'; ctx.fill();
     ctx.strokeStyle = PAL.line; ctx.lineWidth = 1; ctx.stroke();
@@ -2771,7 +2783,7 @@ function startBrowser() {
     });
     ctx.textBaseline = 'alphabetic';
     ctx.font = F.ui(12, 500); ctx.fillStyle = PAL.dim;
-    const tips = ['A is the past, D is the future.', 'Stand on it first and you go with it.', 'Back in the game, time runs on from here.', 'Red means melting: gone for good.'];
+    const tips = ['Crop the end and it goes back to that moment.', 'It cannot go back past a cropped start.', 'Stand on it first and you go with it.', 'Back in the game, time runs on from there.', 'Red means melting: gone for good.'];
     tips.forEach((tip, i) => ctx.fillText(tip, px + 18, py + ph + 28 + i * 20));
   }
 

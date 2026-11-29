@@ -1272,7 +1272,17 @@ function bestJump(make, leads, reached) {
     check('R records the nearest piece of ice: it opens the time slider on it, and R again lets go', open && moved && !q.scrub);
     go(q, null, 200, () => q.icicles[0].state === 'rest'); go(q, null, 5);
     go(q, { select: true }, 1); const f1 = !q.scrub; go(q, { rec: true }, 1); go(q, { select: true }, 1);
-    check('in this level F does nothing: R is the only key for the slider', f1 && !!q.scrub); }
+    check('in this level F does nothing: R is the only key for the slider', f1 && !!q.scrub);
+    const ic = q.icicles[0], n = ic.tape.length;
+    go(q, { left: true }, 1); go(q, null, 2); go(q, { left: true }, 1); go(q, null, 2);          // crop the end by two
+    const endCut = ic.at === n - 2 && G.timeline(ic).from === 0;
+    for (let i = 0; i < 16; i++) { go(q, { cropLater: true }, 1); go(q, null, 2); }                // crop the start by sixteen
+    const startCut = ic.a === 16 && G.timeline(ic).from === 16 && ic.at === n - 2;
+    go(q, { left: true }, 400);                                     // now wind it back as far as it will go
+    check('the recording crops at both ends: 3 / 4 move the end (and the icicle with it), 1 / 2 move the start, and it cannot go back past the start', endCut && startCut && ic.at === 16 && ic.y > ic.home);
+    for (let i = 0; i < 20; i++) { go(q, { cropEarlier: true }, 1); go(q, null, 2); }
+    go(q, { left: true }, 400);
+    check('uncrop the start and it winds all the way back again (as far as the roof lets you ride)', ic.a === 0 && ic.at < 16); }
   {
     const q = playL6('r2smashed'), hm = q.icicles[1];
     go(q, { rec: true }, 1); const picked = !!q.scrub && q.scrub.o === hm;
