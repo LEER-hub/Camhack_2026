@@ -380,12 +380,12 @@ const LEVELS = [
     },
   },
   {
-    // The main level. No tape of your own in here: R (or F, or a click) "records" a piece of ice and
+    // The main level. No tape of your own in here: R (or a click) "records" a piece of ice and
     // pauses the game with a time slider for it.
     //  1. The tunnel is too high. Let the icicle fall, stand on it, R, and wind it back until you are level
     //     with the tunnel. Let go and it wobbles, then falls again: step off in time. (Melt it and there is no way up.)
     //  2. Thin ice over spikes, and an icicle that smashes the whole sheet before you can cross. Wind the
-    //     icicle back to the moment before the break (Q / E stop on that notch): the sheet mends, and set
+    //     icicle back to the moment before the break (holding A stops there by itself): the sheet mends, and set
     //     down that gently the icicle does not break it again. Hop over it and cross. Wound higher, or all
     //     the way back, it only falls and breaks the sheet again. (Melt it and the sheet never comes back.)
     //  3. A pit of spikes with a block of ice at its lip (too far from the far icicle to set that off).
@@ -430,9 +430,11 @@ const LEVELS = [
       if (g.won) return '';
       if (sc) {
         const o = sc.o;
-        if (o.kind === 'icicle') return o.melt > 0 ? 'Let go of it melted and it is gone for good.' : 'A / D slide its time. Let go and time runs on from there.';
-        if (o.kind === 'block') return 'A / D melt it or freeze it. Meltwater fills the pit.';
-        return 'A / D. Left is colder.';
+        if (o.kind === 'icicle' && o.smash.length && o.at === o.smash[0].k) return 'The ice is whole again. Press R now and it sets down gently.';
+        if (o.kind === 'icicle' && o.smash.length) return o.at > o.smash[0].k ? 'Hold A. It stops by itself where the ice mends.' : 'Too high: from here it falls and breaks the ice again. D takes it back down.';
+        if (o.kind === 'icicle') return o.melt > 0 ? 'Let go of it melted and it is gone for good.' : 'A / D slide its time. R lets go, and time runs on from there.';
+        if (o.kind === 'block') return 'Hold D to melt it. Meltwater fills the pit. R lets go.';
+        return 'Hold A. Left is colder. R lets go.';
       }
       if (!p.grounded) return '';
       if (col < 13) {                                                 // room 1
@@ -445,9 +447,9 @@ const LEVELS = [
         if (col > 30.5) return 'Onwards.';
         if (hammer.state === 'gone') return gone;
         if (busy(hammer)) return 'Stand clear.';
-        if (!L.ice[13][20]) return 'R on the icicle. Wind it back and what it broke mends with it.';
+        if (!L.ice[13][20]) return 'Press R (it picks the icicle), then hold A: what it broke mends as it rises.';
         if (hammer.state === 'rest') return 'Set down gently, thin ice holds. Hop over.';
-        return hammer.tape ? 'From up there it only falls again. Find the moment before the break.' : 'Thin ice. Mind what hangs over it.';
+        return hammer.tape ? 'From up there it only falls again. Let it, then stop where the ice mends.' : 'Thin ice. Mind what hangs over it.';
       }
       const last = col >= 55, pool = g.pools[last ? 1 : 0], ic = last ? riser : step;   // rooms 3 and 4
       if (!last && feet < 9 * T + 1 && col > 52) return 'Drop down. One more.';
@@ -865,8 +867,8 @@ function previewEcho(g, kind) {
 /* ---- things with a timeline ----
    You are not the only thing in the cave with a tape. Press F next to one of these
    (or click it) and the game pauses with a time slider for that one thing:
-     A / D slide its time back and forward, Q / E jump to the next notch, F lets go.
-     (On levels with noTape, R does the same as F: "record" a thing, then slide its time.)
+     A / D slide its time back and forward (holding stops at each notch), F lets go.
+     (On levels with noTape, R is the key instead of F: "record" a thing, then slide its time.)
      W or Space moves on to the next thing nearby.
    If you were standing on it, you go with it. When you let go, time runs on from there.
 
@@ -1177,11 +1179,7 @@ function stepScrub(g, inp) {
   const tl = timeline(o), now = tl.at, dir = (inp.right ? 1 : 0) - (inp.left ? 1 : 0);
   let goal = null, most = 1;
   if (inp.scrubTo != null) { goal = Math.round(clamp(inp.scrubTo, 0, 1) * tl.span); most = 6; }
-  else if (inp.rev || inp.fwd) {                                     // Q / E: jump to the notch before / after
-    const stops = tl.marks.map((m) => m.at).sort((a, b) => a - b);
-    goal = inp.fwd ? stops.find((s) => s > now) : stops.reverse().find((s) => s < now);
-    most = 9999;
-  } else if (dir === 0) { sc.hold = 0; sc.latch = 0; sc.warned = false; }
+  else if (dir === 0) { sc.hold = 0; sc.latch = 0; sc.warned = false; }
   else if (dir !== sc.latch) {                                       // a tap is one tick, holding repeats
     if (dir !== sc.dir) sc.hold = 0;
     sc.dir = dir;
@@ -1199,7 +1197,8 @@ function stepScrub(g, inp) {
       break;
     }
     moved++; sc.warned = false;
-    if (dir !== 0 && tl.meltFrom > 0 && timeline(o).at === tl.meltFrom) { sc.latch = dir; break; }   // holding stops at "landed": let go and press again to melt
+    const at = timeline(o).at;                                       // holding stops at "landed" and at the moment ice broke: let go of the key and press again to go on
+    if (dir !== 0 && ((tl.meltFrom > 0 && at === tl.meltFrom) || (o.kind === 'icicle' && o.smash.some((ev) => ev.k === at)))) { sc.latch = dir; break; }
   }
   if (moved) { sc.moved = true; g.events.push({ type: 'scrub', at: timeline(o).at, span: tl.span, dir: d }); }
 }
@@ -1408,7 +1407,7 @@ function sendBack(g, why) {
 /* ---- one tick of the whole game ---- */
 function stepGame(g, inp) {
   g.events.length = 0;
-  if (g.level.def.noTape && inp.rec) inp = Object.assign({}, inp, { rec: false, select: true });   // here R records the ice: same as F
+  if (g.level.def.noTape) inp = Object.assign({}, inp, { rec: false, select: !!inp.rec });   // here R is the one key for the ice: it opens the time slider and lets go again (F does nothing)
   if (inp.restart) {
     // Levels with softRestart: T goes back to the checkpoint first (melted ice comes back). T again there restarts.
     const cp = g.checkpoint, q = g.player;
@@ -2499,7 +2498,7 @@ function startBrowser() {
     else if (game.objs.length) items.splice(5, 0, { caps: ['F'], text: 'bend time', color: PAL.ice, alpha: 1 });
     if (game.scrub) {
       items.length = 0;
-      items.push({ caps: ['A', 'D'], text: 'slide time', color: PAL.ice, alpha: 1 }, { caps: ['Q', 'E'], text: 'jump to a notch', color: PAL.text, alpha: 0.9 },
+      items.push({ caps: ['A', 'D'], text: 'slide time', color: PAL.ice, alpha: 1 },
                  { caps: ['W'], text: 'next thing', color: PAL.text, alpha: 0.9 }, { caps: [game.level.def.noTape ? 'R' : 'F'], text: 'let go', color: PAL.rec, alpha: 1, filled: true });
     }
     if (game.level.def.editor) items.push({ caps: ['TAB'], text: 'edit', color: PAL.flag, alpha: hasTape ? 1 : 0.4 });

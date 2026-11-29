@@ -787,7 +787,7 @@ function bend(g, o, to, keep) {
   const span = G.timeline(o).span;
   for (let i = 0; i < 600 && tlAt(o) !== to; i++) { const b = tlAt(o); stepGame(g, inp({ scrubTo: to / span })); if (tlAt(o) === b) break; }
   const got = tlAt(o);
-  if (!keep) go(g, { select: true }, 1);
+  if (!keep) go(g, g.level.def.noTape ? { rec: true } : { select: true }, 1);     // level 6: R is the key
   return got;
 }
 
@@ -865,13 +865,16 @@ console.log('\n28. Icicles');
 
   // melting
   go(g, { pick: { x: ic.x + 15, y: ic.y + 30 } }, 1);
-  go(g, { rev: true }, 1); go(g, { right: true }, 400);
+  for (let i = 0; i < 200 && tlAt(ic) > 0; i++) stepGame(g, inp({ scrubTo: 0 }));
+  go(g, { right: true }, 400);
   const parked = tlAt(ic);
   go(g, null, 2); go(g, { right: true }, 1);
   check('holding D stops at "landed"; press again and it starts to melt from the top', parked === ic.tape.length && tlAt(ic) === parked + 1 && ic.h < 2 * T && Math.abs(ic.y + ic.h - FLOOR5) < 1e-9);
-  go(g, { fwd: true }, 1); const end = tlAt(ic); go(g, { rev: true }, 1);
-  check('E jumps to the next notch (melted), Q back to the one before (landed)', end === ic.tape.length + G.MELT && tlAt(ic) === ic.tape.length && ic.h === 2 * T);
-  go(g, { fwd: true }, 1); go(g, { select: true }, 1);
+  go(g, { right: true }, 400); const end = tlAt(ic); go(g, null, 2); go(g, { left: true }, 400);
+  check('held again it runs on to melted; holding A comes back and stops at "landed"', end === ic.tape.length + G.MELT && tlAt(ic) === ic.tape.length && ic.h === 2 * T);
+  go(g, { rev: true }, 1); go(g, { fwd: true }, 1);
+  check('Q and E do nothing to the slider', tlAt(ic) === ic.tape.length && !!g.scrub);
+  go(g, null, 2); go(g, { right: true }, 400); go(g, { select: true }, 1);
   check('let go of a melted icicle and it is gone for good', ic.state === 'gone' && g.objs.indexOf(ic) < 0 && !G.overlapsSolid(g.level, ic.x + 5, FLOOR5 - 20, 5, 5));
   go(g, { select: true }, 1);
   check('there is nothing left to pick', !g.scrub && g.sel === -1);
@@ -1273,7 +1276,18 @@ function bestJump(make, leads, reached) {
   check('the intended route clears it', wins === 3, wins + ' of 3' + (first ? ', first in ' + (first.clearTicks * C.DT).toFixed(1) + ' s with ' + first.stats.objects + ' bends' : ''));
   check('this level has no tape of your own: R does not record you, and Q is refused', (() => { const q = createGame(L6); go(q, { rec: true }, 1); const r = !q.rec && !q.scrub && /not fallen/.test(q.note.text); go(q, { rev: true }, 1); return r && !q.echo && /No tape of your own/.test(q.note.text) && q.stats.tapes === 0; })());
   { const q = playL6('r1on'); go(q, { rec: true }, 1); const open = !!q.scrub && q.scrub.o === q.icicles[0]; go(q, { left: true }, 1); const moved = G.timeline(q.icicles[0]).at === q.icicles[0].tape.length - 1; go(q, { rec: true }, 1);
-    check('R records the nearest piece of ice: it opens the time slider on it, and R again lets go', open && moved && !q.scrub); }
+    check('R records the nearest piece of ice: it opens the time slider on it, and R again lets go', open && moved && !q.scrub);
+    go(q, null, 200, () => q.icicles[0].state === 'rest'); go(q, null, 5);
+    go(q, { select: true }, 1); const f1 = !q.scrub; go(q, { rec: true }, 1); go(q, { select: true }, 1);
+    check('in this level F does nothing: R is the only key for the slider', f1 && !!q.scrub); }
+  {
+    const q = playL6('r2smashed'), hm = q.icicles[1];
+    go(q, { rec: true }, 1); const picked = !!q.scrub && q.scrub.o === hm;
+    go(q, { left: true }, 400);                                     // just hold A
+    const stopped = G.timeline(hm).at === hm.smash[0].k && q.level.ice[13][24] === 2;
+    go(q, { rec: true }, 1); go(q, null, 80, () => hm.state === 'rest');
+    check('room 2 with one key: R, hold A (it stops by itself where the ice mends), R: the icicle settles and the sheet holds', picked && stopped && hm.state === 'rest' && [18, 24, 30].every((c) => q.level.ice[13][c] === 2) && Math.abs(hm.y + 2 * T - 13 * T) < 1e-9);
+  }
   { let bad = 0; for (const st of ['r1landed', 'r1on', 'r1up', 'r2', 'r2smashed', 'r2set', 'r3', 'r3wet', 'r3frozen', 'r3step', 'r4', 'r4frozen', 'r4step', 'r4on', 'r4up', '']) { const q = playL6(st); try { if (typeof G.LEVELS[L6].hint(q) !== 'string') bad++; } catch (e) { bad++; } if (q.diedBy) bad++; }
     check('every stage of the route is reached alive, and the hint never throws', bad === 0, bad + ' bad stages'); }
 
@@ -1387,7 +1401,7 @@ console.log('\n34. Level 6 fuzz: random keys, clicks and slider drags for 250,00
     if (i % 7 === 0) state = inp({ left: rnd() < 0.3, right: rnd() < 0.6, jump: rnd() < 0.3 });
     const o = g.objs.length ? g.objs[Math.floor(rnd() * g.objs.length)] : null;
     const before = g.stats.objects;
-    const key = { jumpPressed: rnd() < 0.04, rec: rnd() < 0.005, fwd: rnd() < 0.01, rev: rnd() < 0.01, restart: rnd() < 0.00003, select: rnd() < 0.02, pick: o && rnd() < 0.01 ? { x: o.x + o.w / 2, y: o.y + o.h / 2 } : null };
+    const key = { jumpPressed: rnd() < 0.04, rec: rnd() < 0.02, fwd: rnd() < 0.01, rev: rnd() < 0.01, restart: rnd() < 0.00003, select: rnd() < 0.02, pick: o && rnd() < 0.01 ? { x: o.x + o.w / 2, y: o.y + o.h / 2 } : null };
     if (rnd() < 0.03) key.scrubTo = rnd();
     stepGame(g, Object.assign({}, state, key));
     if (g.stats.objects > before) bends++;
