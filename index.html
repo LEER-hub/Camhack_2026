@@ -459,64 +459,6 @@ const LEVELS = [
       return on(ic) ? 'R. Wind it back up, and step off at the top.' : 'Too high even from the icicle. But it remembers being higher.';
     },
   },
-  {
-    // Two reversals. Here things move in real time: Q plays the nearest recording backwards.
-    //  1. The trapdoor swings shut as you come near. That swing is recorded: Q swings it back up, and it stays up.
-    //  2. A cannon fires snowballs across a spike pit; each slides to your ledge and rests. Q sends the
-    //     resting ball back along its flight. A rotor turns over the pit: too high to touch a ball, low
-    //     enough to knock a rider off, and it turns against you. So first send a ball back with nobody on
-    //     it: it hits the button by the cannon and the rotor changes direction. Then ride the next one.
-    //     Turning with you, the rotor lets most crossings through. (That ball hits the button too.)
-    name: 'Counter Spin',
-    theme: 'ice',
-    noTape: true,
-    softRestart: true,
-    hud: { deckY: 3, hintY: 61, hintH: 28 },
-    checkpoints: [[9, 12], [10, 12], [11, 12]],
-    live: { door: { c: 7, r: 10, len: 3 }, floorRow: 13, cannon: { c: 29 }, catchCol: 14, rotor: { cx: 630, R: 70, dip: 12, speed: 2.14, glance: 30 } },
-    map: [
-      '####################################',
-      '####################################',
-      '####################################',
-      '#......#...........................#',
-      '#......#...........................#',
-      '#......#...........................#',
-      '#......#...........................#',
-      '#......#...........................#',
-      '#......#...........................#',
-      '#......#...........................#',
-      '#..................................#',
-      '#..................................#',
-      '#.P..............................F.#',
-      '###############............#########',
-      '###############............#########',
-      '###############^^^^^^^^^^^^#########',
-      '####################################',
-      '####################################',
-    ],
-    hint(g) {
-      const T = CONFIG.TILE, p = g.player, col = (p.x + p.w / 2) / T;
-      const door = g.door, s = g.shot, r = g.rotor;
-      const on = p.grounded && Math.abs(p.y + p.h - s.y) < 1 && p.x + p.w > s.x && p.x < s.x + s.w && s.h > 0;
-      if (g.won) return '';
-      if (g.scrub) return 'This is its recording. Back in the game, Q plays it backwards. R goes back.';
-      if (col < 7.4) {
-        if (door.state === 'open' && !door.tape) return 'The way out is ahead.';
-        if (door.state === 'closing') return 'A trapdoor.';
-        if (door.state === 'closed') return 'It swung shut, and that swing was recorded. Q plays it backwards.';
-        return 'It stays up. Go on.';
-      }
-      if (col > 27) return 'Grab the flag.';
-      if (!p.grounded && !on) return '';
-      if (on && s.state === 'rest') return r.dir > 0 ? 'The rotor is turning against you. It will knock you off.' : 'Q. Hold on: it turns with you now.';
-      if (on) return r.dir > 0 ? 'Here it comes.' : 'Watch the blades. Most of the time there is room.';
-      if (!s.tape) return 'A cannon. Stand back and watch one whole shot.';
-      if (s.state === 'fly') return 'Mind the snowball. It pushes, it does not hurt.';
-      if (s.state === 'play') return r.dir > 0 ? 'Watch where it ends up.' : 'There it goes.';
-      if (s.state === 'gone') return r.dir < 0 ? 'The rotor changed direction. Wait for the next snowball.' : 'The rotor is against you again. Send another ball back first.';
-      return r.dir > 0 ? 'Q sends the snowball back the way it came. Try it with nobody on it.' : 'Now stand on the snowball and press Q.';
-    },
-  },
 ];
 
 /* ============================= 3. TAPE OPS =============================
@@ -761,7 +703,6 @@ function resetLevel(g) {
     return o;
   });
   g.drips = L.drips.map((q) => ({ kind: 'drip', c: q.c, r: q.r, x: q.c * C.TILE, y: q.r * C.TILE, w: C.TILE, h: 2 * C.TILE, at: 0, done: false }));
-  makeLive(g);         // trapdoor, cannon, snowball and rotor, on levels that have them
   g.scrub = null;      // set while the time slider is open: { o: the thing, rider: the box you stand on, ... }
   g.sel = -1;          // which of g.objs the slider is on (-1: none)
   g.hit = '';          // set when an icicle lands on you
@@ -1051,7 +992,6 @@ function stepIcicles(g) {
 /* ---- the time slider ---- */
 // What the slider for this thing looks like: how long it is, where it is now, and the notches on it.
 function timeline(o) {
-  if (o.live) return { span: o.n, at: o.at, from: 0, marks: o.kind === 'door' ? [{ at: 0, name: 'open' }, { at: o.n, name: 'shut' }] : [{ at: 0, name: 'at the cannon' }, { at: o.n, name: 'landed' }], meltFrom: -1, name: o.kind === 'door' ? 'TRAPDOOR' : 'SNOWBALL' };
   if (o.kind === 'icicle') {
     const n = o.tape ? o.tape.length : 0;
     const marks = [{ at: 0, name: 'hanging' }];
@@ -1158,13 +1098,11 @@ function refresh(g) {
   const ics = g.icicles.filter((ic) => ic.state !== 'gone'), blocks = g.blocks.filter((b) => !b.gone);
   g.objs = ics.concat(blocks, g.pools.filter((q) => q.wet), g.balls, g.drips.filter((d) => !d.done));
   g.level.boxes = ics.concat(blocks, g.balls);
-  if (g.door) { g.objs.push(g.door, g.shot); g.level.boxes.push(g.door, g.shot); }
 }
 // Why this thing cannot be picked right now ('' if it can).
 function cannotBend(g, o) {
   if (!g.player.grounded) return 'Stand on something first.';
   if (g.echo) return 'Let the echo finish first.';
-  if (o.live) return o.tape && (o.kind === 'door' || o.state === 'rest') ? '' : o.kind === 'door' ? 'It has not moved yet, so there is nothing recorded.' : 'Wait for a snowball to land.';
   if (o.kind === 'icicle') {
     if (o.state === 'fall' || o.state === 'shake') return 'Wait for it to land.';
     if (!o.tape) return 'It has not fallen yet, so it has no past to wind back.';
@@ -1234,7 +1172,6 @@ function stepScrub(g, inp) {
   p.px = p.x; p.py = p.y;
   for (const q of g.level.boxes) { q.px = q.x; q.py = q.y; }
   if (inp.pick || inp.select) { pickObj(g, inp); return; }
-  if (o.live) return;                                                // these only move in the game, on Q / E
   const tl = timeline(o), now = tl.at, dir = (inp.right ? 1 : 0) - (inp.left ? 1 : 0);
   const din = (inp.cropLater ? 1 : 0) - (inp.cropEarlier ? 1 : 0);    // 1 / 2: crop the start of an icicle's recording
   sc.holdIn = din === 0 ? 0 : (sc.holdIn || 0) + 1;
@@ -1267,111 +1204,6 @@ function stepScrub(g, inp) {
     if (dir !== 0 && ((tl.meltFrom > 0 && at === tl.meltFrom) || (o.kind === 'icicle' && o.smash.some((ev) => ev.k === at)))) { sc.latch = dir; break; }
   }
   if (moved) { sc.moved = true; g.events.push({ type: 'scrub', at: timeline(o).at, span: tl.span, dir: d }); }
-}
-/* ---- trapdoor, snowball cannon, rotor (levels with  live: { ... }) ----
-   These things move in real time and record themselves. Q plays the nearest recording backwards,
-   E forwards, while the game runs. R opens the editor to look at a recording (it does not move there).
-     trapdoor   a panel hinged at the top of a doorway. It swings shut when you come near, which is
-                its recording. Q swings it back up, and it stays up.
-     cannon     fires a snowball across the pit every few seconds. The ball slides to the near ledge
-                and rests there: that flight is its recording. Q sends the resting ball back the way
-                it came. It is solid: stand on it and it carries you. A ball coming at you pushes you.
-                When a returning ball reaches the cannon it hits the button, and the rotor changes direction.
-                The cannon holds its fire while a ball is on its way back.
-     rotor      blades turning over the pit, too high to touch a snowball, low enough to clip the head
-                of someone riding one. A blade that hits you knocks you the way it is moving. Turning
-                against the ball it always gets you; turning with it there is room between the blades. */
-const DOOR_N = 24;            // ticks for the trapdoor to swing shut
-const BALL = 24;              // snowball size, px
-const BALL_STEP = 2.5;        // px per tick
-const CANNON_EVERY = 300;     // ticks between shots
-const ROTOR_BLADES = 3;
-function makeLive(g) {
-  const T = CONFIG.TILE, d = g.level.def.live;
-  g.door = g.shot = g.cannon = g.rotor = null;
-  if (!d) return;
-  const dx = d.door.c * T + 11, hy = d.door.r * T;
-  g.door = { kind: 'door', live: true, x: dx, y: hy, px: dx, py: hy, w: 8, h: 0, len: d.door.len * T, at: 0, n: DOOR_N, state: 'open', dir: 0, tape: false };
-  const y = d.floorRow * T - 2 - BALL, x0 = d.cannon.c * T - BALL - 2, x1 = d.catchCol * T + 4;      // x0: at the cannon's mouth. x1: where it comes to rest
-  g.shot = { kind: 'shot', live: true, x: x0, y, px: x0, py: y, w: BALL, h: 0, x0, x1, n: Math.round((x0 - x1) / BALL_STEP), at: 0, state: 'gone', tape: false };
-  g.cannon = { x: d.cannon.c * T, y: d.floorRow * T, timer: CANNON_EVERY - 90, flash: 0 };
-  g.rotor = { cx: d.rotor.cx, cy: y - d.rotor.dip - d.rotor.R, R: d.rotor.R, speed: d.rotor.speed, glance: d.rotor.glance, ang: 0.4, dir: 1, cool: 0, flips: 0 };   // dir 1: against a returning ball
-}
-function stepLive(g) {
-  const C = CONFIG, T = C.TILE, L = g.level, p = g.player, door = g.door, s = g.shot, c = g.cannon, r = g.rotor;
-  if (!door) return;
-  // the trapdoor
-  if (door.state === 'open' && !door.tape && p.x + p.w < door.x && door.x - (p.x + p.w) < 4.5 * T) { door.state = 'closing'; g.events.push({ type: 'doorMove' }); }
-  const dd = door.state === 'closing' ? 1 : door.state === 'play' ? door.dir : 0;
-  if (dd) {
-    door.at = clamp(door.at + dd, 0, door.n);
-    door.h = door.len * Math.sin((Math.PI / 2) * (door.at / door.n));
-    if (touchesPlayer(g, door)) p.x = p.x + p.w / 2 < door.x + door.w / 2 ? door.x - p.w - 0.01 : door.x + door.w + 0.01;   // it never crushes: it shoulders you aside
-    if (door.at === door.n) { door.state = 'closed'; door.tape = true; g.events.push({ type: 'doorShut' }); }
-    else if (door.at === 0) { door.state = 'open'; door.h = 0; }
-  }
-  // the cannon and its snowball
-  s.px = s.x;
-  c.timer++; if (c.flash) c.flash--;
-  if (c.timer >= CANNON_EVERY && (s.state === 'rest' || s.state === 'gone')) {
-    c.timer = 0; c.flash = 14;
-    s.state = 'fly'; s.at = 0; s.h = BALL; s.x = s.px = s.x0;
-    g.events.push({ type: 'cannon', x: s.x0, y: s.y });
-  }
-  const mv = s.state === 'fly' ? 1 : s.state === 'play' ? -1 : 0;
-  if (mv) {
-    const rides = p.x + EPS < s.x + s.w && p.x + p.w - EPS > s.x && Math.abs(p.y + p.h - s.y) < 0.5;
-    const nx = s.x0 - (s.x0 - s.x1) * (s.at + mv) / s.n, dx = nx - s.x;
-    s.at += mv; s.x = nx;
-    if (rides) moveBody(L, p, dx, 0, false, s);                     // carried along
-    else if (touchesPlayer(g, s)) {                                 // in its way: pushed along
-      moveBody(L, p, (dx < 0 ? s.x - p.w : s.x + s.w) - p.x, 0, false, s);
-      if (touchesPlayer(g, s)) { p.y = s.y - p.h; p.vy = 0; }       // nowhere to go: up on top of it
-    }
-    if (s.state === 'fly' && s.at >= s.n) { s.state = 'rest'; s.tape = true; g.events.push({ type: 'ballLand', x: s.x + s.w / 2, y: s.y + s.h }); }
-    else if (s.state === 'play' && s.at <= 0) {                     // back at the cannon: it hits the button
-      s.state = 'gone'; s.h = 0;
-      r.dir = -r.dir; r.flips++;
-      c.timer = CANNON_EVERY - 150;                                  // and the cannon waits a moment before its next shot, so whoever rode in can step clear
-      g.events.push({ type: 'button', x: s.x0, y: s.y, passable: r.dir < 0 });
-    }
-  }
-  // the rotor
-  r.ang += r.dir * r.speed * C.DT;
-  if (r.cool > 0) r.cool--;
-  else if (!g.won) {
-    for (let k = 0; k < ROTOR_BLADES && !r.cool; k++) {
-      const a = r.ang + (k * 2 * Math.PI) / ROTOR_BLADES, ca = Math.cos(a), sa = Math.sin(a);
-      for (let f = 0.3; f <= 1.001; f += 0.07) {
-        const bx = r.cx + ca * r.R * f, by = r.cy + sa * r.R * f;
-        if (bx > p.x - 3 && bx < p.x + p.w + 3 && by > p.y - 3 && by < p.y + p.h + 3) {
-          const rel = -sa * r.dir * r.speed * r.R * f - (p.x - p.px) / C.DT;   // how fast that part of the blade is moving past you
-          if (Math.abs(rel) < r.glance) continue;                    // moving with you: it brushes past
-          p.vx = (rel >= 0 ? 1 : -1) * 260; p.vy = -160;            // otherwise it knocks you the way it is going
-          p.grounded = false; p.coyote = 0;
-          r.cool = 30;
-          g.events.push({ type: 'knock', x: bx, y: by });
-          break;
-        }
-      }
-    }
-  }
-}
-// Q / E on a level with live things: play the nearest recording that can go that way.
-function playLive(g, kind) {
-  const T = CONFIG.TILE, p = g.player, cx = p.x + p.w / 2;
-  const near = [g.door, g.shot].filter((o) => o.tape && Math.abs(o.x + o.w / 2 - cx) < REACH * T).sort((a, b) => Math.abs(a.x - cx) - Math.abs(b.x - cx));
-  for (const o of near) {
-    if (o.kind === 'door' && ((kind === 'reverse' && o.state === 'closed') || (kind === 'forward' && o.state === 'open'))) { o.state = 'play'; o.dir = kind === 'reverse' ? -1 : 1; }
-    else if (o.kind === 'shot' && kind === 'reverse' && o.state === 'rest') o.state = 'play';
-    else continue;
-    g.stats.objects++;
-    g.events.push({ type: 'echoStart', kind, seconds: o.n * CONFIG.DT, object: true });
-    return true;
-  }
-  say(g, kind === 'reverse' ? 'Nothing near enough has a recording to play backwards.' : 'Nothing near enough has a recording to play forwards.');
-  g.events.push({ type: 'deny' });
-  return false;
 }
 // Deep water: are you in it?
 function inWater(g) {
@@ -1603,14 +1435,12 @@ function stepGame(g, inp) {
     if (inp.pick || inp.select) { pickObj(g, inp); if (g.scrub) return; }
     if (inp.rec) toggleRecording(g);
     if (inp.fwd || inp.rev) {
-      if (g.level.def.live) playLive(g, inp.rev ? 'reverse' : 'forward');
-      else if (g.echo) endEcho(g, 'cancel');
+      if (g.echo) endEcho(g, 'cancel');
       else startEcho(g, inp.rev ? 'reverse' : 'forward');
     }
   }
   g.player.px = g.player.x; g.player.py = g.player.y;
   stepIcicles(g);
-  if (!g.won) stepLive(g);
   stepPlayer(g, g.won ? NO_INPUT : inp);
 
   if (!g.won) stepHazards(g);
@@ -1794,7 +1624,7 @@ Object.assign(ICE_ART, {
     '<path fill="#9cc4ff" opacity=".5" d="M0 21c5-2 10-2 15 0s10 2 15 0v3c-5 2-10 2-15 0s-10-2-15 0z"/>'),
 });
 
-const API = { CONFIG, MAX_FRAMES, LEVELS, TapeOps, parseLevel, moveBody, onGround, overlapsSolid, touchingSpikes, createGame, resetLevel, stepGame, previewEcho, makeTape, editTape, applyEdit, newEdit, isEdited, EDIT_SPEEDS, stepHazards, hazardHit, missileCountdown, FIRE_R, ICICLE_SHAKE, onIce, ICE_ART, timeline, stepTime, pickObj, DOOR_N, BALL, BALL_STEP, CANNON_EVERY, ROTOR_BLADES, MELT, POOL_N, POOL_SOLID, BALL_N, BALL_BIG, BALL_SMALL, DRIP_N, REACH };
+const API = { CONFIG, MAX_FRAMES, LEVELS, TapeOps, parseLevel, moveBody, onGround, overlapsSolid, touchingSpikes, createGame, resetLevel, stepGame, previewEcho, makeTape, editTape, applyEdit, newEdit, isEdited, EDIT_SPEEDS, stepHazards, hazardHit, missileCountdown, FIRE_R, ICICLE_SHAKE, onIce, ICE_ART, timeline, stepTime, pickObj, MELT, POOL_N, POOL_SOLID, BALL_N, BALL_BIG, BALL_SMALL, DRIP_N, REACH };
 if (typeof module !== 'undefined' && module.exports) module.exports = API;
 
 /* ============================== 6. BROWSER ============================== */
@@ -1918,7 +1748,10 @@ function startBrowser() {
     { ch: 'i', name: 'icicle' }, { ch: 'I', name: 'ice' }, { ch: 'C', name: 'crack' },
   ];
   let building = false, testing = false, tool = 0, painting = false, erasing = false, buildMsg = '', hover = null;
-  const hasNext = () => game.levelIndex >= 0 && !!LEVELS[game.levelIndex + 1];
+  // The order the game is played in: levels 1 and 3 are the tutorial, then level 6. The others are still there (?level=2, 4 or 5).
+  const ORDER = [0, 2, 5];
+  const nextIndex = () => { const k = ORDER.indexOf(game.levelIndex); return k >= 0 && k + 1 < ORDER.length ? ORDER[k + 1] : -1; };
+  const hasNext = () => nextIndex() >= 0;
   function blankBuild() {
     const rows = [];
     for (let r = 0; r < BUILD_H; r++) rows.push(new Array(BUILD_W).fill(r >= 15 ? '#' : '.'));
@@ -2060,7 +1893,7 @@ function startBrowser() {
     begin();
     if (action === 'mute') { Sfx.toggle(); return; }
     if (action === 'build') { openBuilder(); return; }
-    if (action === 'next') { if (game.won && hasNext()) { game = createGame(game.levelIndex + 1); onEvents(game.events); } return; }
+    if (action === 'next') { if (game.won && hasNext()) { game = createGame(nextIndex()); onEvents(game.events); } return; }
     down.add(e.code);
     if (!wasWaiting || action === 'left' || action === 'right') pressed.add(action);
   });
@@ -2217,9 +2050,6 @@ function startBrowser() {
         case 'freeze': Sfx.play('freeze'); sparkle(e.x, e.y, 16, 60); break;
         case 'thaw': Sfx.play('thaw'); drops(e.x, e.y, 12, 60); break;
         case 'grown': Sfx.play('grown'); sparkle(e.x, e.y + 20, 12, 14); snowPuff(e.x, e.y, 5); break;
-        case 'button': Sfx.play('freeze'); sparkle(e.x, e.y, 14, 12); break;
-        case 'knock': Sfx.play('deny'); break;
-        case 'cannon': Sfx.play('thaw'); snowPuff(e.x, e.y + 12, 6); break;
       }
     }
   }
@@ -2512,7 +2342,6 @@ function startBrowser() {
         ctx.globalAlpha = 1;
       }
     });
-    if (game.door) drawLive(alpha);
     if (picked) brackets(lerp(picked.px != null ? picked.px : picked.x, picked.x, alpha), lerp(picked.py != null ? picked.py : picked.y, picked.y, alpha), picked.w, Math.max(picked.h, 4));
     else if (!game.won && p.grounded) {                               // an F prompt on things close enough to bend
       const cx = p.x + p.w / 2, cy = p.y + p.h / 2;
@@ -2524,50 +2353,6 @@ function startBrowser() {
       }
       if (best) keycap(best.kind === 'pool' ? clamp(cx, best.x + 14, best.x + best.w - 14) : best.x + best.w + 14, best.kind === 'pool' ? best.y - 16 : best.y + 12, game.level.def.noTape ? 'R' : 'F', game.level.def.noTape ? PAL.rec : PAL.ice, false, 0.9);
     }
-  }
-  // Trapdoor, cannon, snowball, button and rotor.
-  function drawLive(alpha) {
-    const door = game.door, s = game.shot, c = game.cannon, r = game.rotor;
-    // rotor: a dashed ring where the blade tips pass, then the blades (red: against you, green: with you)
-    const col = r.dir > 0 ? '#ff6b8a' : '#7df0b0';
-    ctx.strokeStyle = col; ctx.globalAlpha = 0.25; ctx.lineWidth = 1; ctx.setLineDash([3, 6]);
-    ctx.beginPath(); ctx.arc(r.cx, r.cy, r.R, 0, Math.PI * 2); ctx.stroke(); ctx.setLineDash([]); ctx.globalAlpha = 1;
-    ctx.lineCap = 'round';
-    for (let k = 0; k < ROTOR_BLADES; k++) {
-      const a = r.ang + (k * 2 * Math.PI) / ROTOR_BLADES, ca = Math.cos(a), sa = Math.sin(a);
-      ctx.strokeStyle = '#2a1454'; ctx.lineWidth = 10; ctx.beginPath(); ctx.moveTo(r.cx + ca * r.R * 0.25, r.cy + sa * r.R * 0.25); ctx.lineTo(r.cx + ca * r.R, r.cy + sa * r.R); ctx.stroke();
-      ctx.strokeStyle = col; ctx.lineWidth = 6; ctx.beginPath(); ctx.moveTo(r.cx + ca * r.R * 0.28, r.cy + sa * r.R * 0.28); ctx.lineTo(r.cx + ca * r.R * 0.98, r.cy + sa * r.R * 0.98); ctx.stroke();
-    }
-    ctx.fillStyle = '#2a1454'; ctx.beginPath(); ctx.arc(r.cx, r.cy, 13, 0, Math.PI * 2); ctx.fill();
-    ctx.fillStyle = col; ctx.beginPath(); ctx.arc(r.cx, r.cy, 8, 0, Math.PI * 2); ctx.fill();
-    ctx.strokeStyle = '#2a1454'; ctx.lineWidth = 5; ctx.beginPath(); ctx.moveTo(r.cx, r.cy - 13); ctx.lineTo(r.cx, game.level.def.hud ? 90 : 0); ctx.stroke();   // the arm it hangs from
-    // cannon and button
-    const fy = c.y, kick = c.flash ? 4 : 0;
-    ctx.fillStyle = '#2a1454'; rr(c.x - 2 + kick, fy - 30, 50, 26, 8); ctx.fill();
-    ctx.fillStyle = '#7453c0'; rr(c.x + kick, fy - 28, 46, 22, 7); ctx.fill();
-    ctx.fillStyle = '#2a1454'; rr(c.x - 14 + kick, fy - 26, 20, 18, 4); ctx.fill();
-    ctx.fillStyle = '#44287f'; rr(c.x - 12 + kick, fy - 24, 16, 14, 3); ctx.fill();
-    ctx.fillStyle = '#2a1454'; ctx.beginPath(); ctx.arc(c.x + 34, fy - 5, 8, 0, Math.PI * 2); ctx.fill();
-    ctx.fillStyle = '#b79cff'; ctx.beginPath(); ctx.arc(c.x + 34, fy - 5, 4, 0, Math.PI * 2); ctx.fill();
-    if (c.flash) { ctx.fillStyle = '#fff'; ctx.globalAlpha = c.flash / 14; ctx.beginPath(); ctx.arc(c.x - 16, fy - 17, 12, 0, Math.PI * 2); ctx.fill(); ctx.globalAlpha = 1; }
-    ctx.fillStyle = '#2a1454'; rr(s.x0 - 6, fy - 38, 12, 8, 3); ctx.fill();          // the button, over the muzzle
-    ctx.fillStyle = col; rr(s.x0 - 4, fy - 36, 8, 4, 2); ctx.fill();
-    // snowball
-    if (s.h > 0) {
-      const x = lerp(s.px, s.x, alpha);
-      ctx.save(); ctx.translate(x + s.w / 2, s.y + s.h / 2); ctx.rotate(reduced ? 0 : x / 12);
-      if (!sprite('snowball', -s.w / 2, -s.h / 2, s.w, s.h)) { ctx.fillStyle = '#eaf9ff'; ctx.beginPath(); ctx.arc(0, 0, s.w / 2, 0, Math.PI * 2); ctx.fill(); }
-      ctx.restore();
-    }
-    // trapdoor: a panel swinging on its top hinge
-    const th = (Math.PI / 2) * (door.at / door.n), hx = door.x + door.w / 2, hy = door.y;
-    ctx.save(); ctx.translate(hx, hy); ctx.rotate(Math.PI - th);
-    ctx.fillStyle = '#2a1454'; rr(-4, -6, door.len + 4, 12, 4); ctx.fill();
-    ctx.fillStyle = '#86d3f6'; rr(0, -4, door.len - 2, 8, 3); ctx.fill();
-    ctx.fillStyle = '#eafcff'; ctx.fillRect(4, -3, door.len - 12, 2);
-    ctx.restore();
-    ctx.fillStyle = '#2a1454'; ctx.beginPath(); ctx.arc(hx, hy, 6, 0, Math.PI * 2); ctx.fill();
-    ctx.fillStyle = '#c9b6ff'; ctx.beginPath(); ctx.arc(hx, hy, 3, 0, Math.PI * 2); ctx.fill();
   }
   // The time slider, drawn like the motion editor's clip strip: one bar per recorded tick (tall = fast),
   // bright up to the playhead. It sits where the tape deck is while time is paused.
@@ -2813,8 +2598,7 @@ function startBrowser() {
       { caps: ['Q'], text: 'reverse', color: PAL.rev, alpha: hasTape ? 1 : 0.4 },
       { caps: ['T'], text: 'restart', color: PAL.text, alpha: 0.9 },
     ];
-    if (game.level.def.live) items.splice(2, 3, { caps: ['R'], text: 'look at a recording', color: PAL.rec, alpha: 1 }, { caps: ['Q'], text: 'play it backwards', color: PAL.rev, alpha: 1 }, { caps: ['E'], text: 'forwards', color: PAL.fwd, alpha: 1 });
-    else if (game.level.def.noTape) items.splice(2, 3, { caps: ['R'], text: 'record ice', color: PAL.rec, alpha: 1 });      // no tape of your own in here: R records the ice
+    if (game.level.def.noTape) items.splice(2, 3, { caps: ['R'], text: 'record ice', color: PAL.rec, alpha: 1 });      // no tape of your own in here: R records the ice
     else if (game.objs.length) items.splice(5, 0, { caps: ['F'], text: 'bend time', color: PAL.ice, alpha: 1 });
     if (game.scrub) {
       items.length = 0;
@@ -2850,7 +2634,7 @@ function startBrowser() {
   function drawCorner() {
     ctx.textAlign = 'left'; ctx.textBaseline = 'alphabetic';
     ctx.font = F.ui(12, 700); ctx.fillStyle = PAL.dim;
-    ctx.fillText(game.levelIndex < 0 ? 'YOUR LEVEL' : 'LEVEL ' + (game.levelIndex + 1), 20, 30);
+    ctx.fillText(game.levelIndex < 0 ? 'YOUR LEVEL' : ORDER.indexOf(game.levelIndex) >= 0 ? 'LEVEL ' + (ORDER.indexOf(game.levelIndex) + 1) + ' OF ' + ORDER.length : 'EXTRA LEVEL', 20, 30);
     ctx.font = F.ui(15, 600); ctx.fillStyle = PAL.text;
     ctx.fillText(game.level.name, 20, 50);
     ctx.textAlign = 'right';
