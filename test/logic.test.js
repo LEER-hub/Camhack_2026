@@ -1364,6 +1364,15 @@ function bestJump(make, leads, reached) {
       if (g.icicles[2].state !== 'hang') setOff++;
     }
     check('room 3: the far icicle cannot be set off from the block (so it cannot be a lift out of a dry pit)', setOff === 0, setOff + ' attempts set it off');
+    {
+      const q = playL6('r3');
+      go(q, { rec: true }, 1); const first = !!q.scrub && q.scrub.o === q.blocks[0];
+      go(q, { right: true }, 400); go(q, { rec: true }, 1);
+      const melted = q.blocks[0].gone && q.pools[0].wet;
+      go(q, { rec: true }, 1); const second = !!q.scrub && q.scrub.o === q.pools[0];
+      go(q, { left: true }, 400); go(q, { rec: true }, 1);
+      check('room 3 with R alone: R picks the block (hold 4 melts it), R again picks the pool (hold 3 freezes it)', first && melted && second && !q.scrub && [43, 47, 51].every((c) => q.level.grid[13][c] === 1));
+    }
     const w = playL6('r3wet');
     const filled = w.pools[0].wet && w.blocks[0].gone && w.pools[0].cells.length === 21;
     go(w, { right: true }, 300, (s) => !!s.diedBy);

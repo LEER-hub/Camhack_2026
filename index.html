@@ -865,7 +865,6 @@ function previewEcho(g, kind) {
    (or click it) and the game pauses with a time slider for that one thing:
      A / D slide its time back and forward (holding stops at each notch), F lets go.
      (On levels with noTape, R is the key instead of F: "record" a thing, then slide its time.)
-     W or Space moves on to the next thing nearby.
    If you were standing on it, you go with it. When you let go, time runs on from there.
 
      icicle ('i')  hangs from rock, two tiles tall. Walk under it and it shakes, then falls,
@@ -1173,7 +1172,6 @@ function stepScrub(g, inp) {
   p.px = p.x; p.py = p.y;
   for (const q of g.level.boxes) { q.px = q.x; q.py = q.y; }
   if (inp.pick || inp.select) { pickObj(g, inp); return; }
-  if (inp.jumpPressed) { pickObj(g, { next: true }); return; }
   const tl = timeline(o), now = tl.at, dir = (inp.right ? 1 : 0) - (inp.left ? 1 : 0);
   const din = (inp.cropLater ? 1 : 0) - (inp.cropEarlier ? 1 : 0);    // 1 / 2: crop the start of an icicle's recording
   sc.holdIn = din === 0 ? 0 : (sc.holdIn || 0) + 1;
@@ -2530,7 +2528,7 @@ function startBrowser() {
     if (game.scrub) {
       items.length = 0;
       items.push({ caps: ['A', 'D'], text: 'slide time', color: PAL.ice, alpha: 1 },
-                 { caps: ['W'], text: 'next thing', color: PAL.text, alpha: 0.9 }, { caps: [game.level.def.noTape ? 'R' : 'F'], text: 'let go', color: PAL.rec, alpha: 1, filled: true });
+                 { caps: [game.level.def.noTape ? 'R' : 'F'], text: 'let go', color: PAL.rec, alpha: 1, filled: true });
     }
     if (game.level.def.editor) items.push({ caps: ['TAB'], text: 'edit', color: PAL.flag, alpha: hasTape ? 1 : 0.4 });
     const gapCap = 4, gapText = 7, gapItem = 20;
@@ -2773,7 +2771,7 @@ function startBrowser() {
     chip(40 + (cw + 12) * 2, cy, cw, 'RIDER', game.scrub.rider === o ? 'you go with it' : 'nobody on it', game.scrub.rider === o);
 
     // Keys, top right.
-    const rows = [[['1', '2'], 'crop the start'], [['3', '4'], 'crop the end'], [['W'], 'next piece of ice'], [[noTape ? 'R' : 'F'], 'back to the game']];
+    const rows = [[['1', '2'], 'crop the start'], [['3', '4'], 'crop the end'], [[noTape ? 'R' : 'F'], 'back to the game']];
     const px = 664, py = 24, pw = 272, ph = 50 + rows.length * 31;
     rr(px, py, pw, ph, 14); ctx.fillStyle = 'rgba(18,15,42,0.96)'; ctx.fill();
     ctx.strokeStyle = PAL.line; ctx.lineWidth = 1; ctx.stroke();
