@@ -46,3 +46,11 @@ CamHack requires every submission to say how AI was used. Keep this file up to d
 - Claude started separate Claude agents to review this branch, but they stalled overnight and never reported, so this branch has had no independent review.
 - Claude chose (Arya can overrule): level 6 has no tape of your own (R, Q, E are frozen there), so its puzzles cannot be skipped with a recording; T goes back to the last checkpoint with the level rebuilt, so a melted icicle costs one room; twins never melt; the level editor has no tools for the new things yet.
 - Later the same day, at Arya's direction, Claude reworked level 6: a released icicle now wobbles and carries on falling instead of staying in mid air (set down gently it does not break thin ice), the ice block stands in the spike pit, and the snowball, drip and twin-icicle rooms were removed from the level (their code is still in the file, unused by any level).
+
+## Ghost mode and level 7, "Second Sight" (29 Nov 2026)
+
+- Tool: Claude Code (Claude Fable 5.2), directed by Arya.
+- Arya's brief (a design note from the team): R sends out a ghost of your past self while your body waits; the ghost records what happens, such as an icicle falling; R again returns to the present with everything put back but the recording kept; M opens the recordings to pick, crop and reverse them.
+- Claude wrote: ghost mode (`ghost: true` levels), the recordings and their trim (M), playing a recording on its icicle forwards (E) and backwards (Q), level 7 with its hints, and the checks in `test/logic.test.js`.
+- Claude decided the points the note left open (Arya can overrule): the ghost lasts 10 seconds, cannot be hurt and walks through ice; only falls that finish landing are kept, one recording per icicle; a recording moves the icicle it came from, not you; a move that ends in mid air wobbles and then falls; ghost mode is on for level 7 only, where F and your own tape are off; N mutes on that level because M is taken.
+- Not independently reviewed, and not played by hand before publishing.
