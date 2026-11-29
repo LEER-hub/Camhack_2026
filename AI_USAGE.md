@@ -35,3 +35,13 @@ CamHack requires every submission to say how AI was used. Keep this file up to d
 - Sprites: Claude drew them as SVG inside `index.html` (`ICE_ART`). `node tools/export-sprites.js` saves the same pictures to `assets/ice/`. No image generator was used.
 - Claude laid out level 5 by simulating it headlessly, and moved things twice after finding problems: the HUD covered the icicles, and a tape recorded by jumping off an icicle skipped the lift.
 - Claude chose (Arya can overrule): icicles only move straight up and down and cannot be edited in the motion editor; a rider squeezed against a ceiling is set back down, not killed; riding an icicle is not recorded onto your own tape.
+
+## Time slider and level 6, "Thaw" (29 Nov 2026)
+
+- Tool: Claude Code (Claude Fable 5.2), directed by Arya.
+- Arya's brief: instead of Q / E on an icicle, picking a thing opens a menu with a time slider and the game pauses; slide back and the icicle rises, too far forward and it melts; an ice block that melts so you can pass; use as many of the time ideas as possible in one hard level where melting the wrong thing gets you stuck.
+- Claude wrote: the pause-and-slide time slider (F or a click; A / D slide, Q / E jump to a notch, W next thing), icicles that can stop in mid air, mend the ice they smashed and melt for good, twin icicles on a pulley, meltable ice blocks, basins that fill with meltwater and freeze into a bridge, a snowball that rolls back along its path carrying you, a drip that grows into an icicle, level 6 with its hints, five more sprites, and the checks in `test/logic.test.js`.
+- Level 5 now uses the slider for its lift too; its map is unchanged.
+- Claude laid out level 6 by simulating it headlessly. The tests sweep run-ups and jump timings to show each room cannot be done without the slider.
+- Claude started separate Claude agents to review this branch, but they stalled overnight and never reported, so this branch has had no independent review.
+- Claude chose (Arya can overrule): level 6 has no tape of your own (R, Q, E are frozen there), so its puzzles cannot be skipped with a recording; T goes back to the last checkpoint with the level rebuilt, so a melted icicle costs one room; twins never melt; the level editor has no tools for the new things yet.
