@@ -62,3 +62,12 @@ CamHack requires every submission to say how AI was used. Keep this file up to d
 - Then, from a screenshot of the level 3 motion editor Arya sent, Claude made the time slider a full ICE EDITOR screen in the same layout: the cave in a preview monitor, the recording as a strip of bars with a playhead, state chips, and the keys top right. It is still the same slider underneath.
 - Last of all, at Arya's direction, the ICE EDITOR crops the icicle's recording at both ends with the level 3 keys: 3 / 4 move the end (the icicle goes to that moment), 1 / 2 move the start (the icicle cannot be wound back past it).
 - New look for the ice levels: Arya sent a screenshot of pixel art he liked as a style reference. Claude did not copy or trace it; it drew new SVG sprites by hand in a similar mood (purple riveted blocks, snow caps, glassy ice with a diagonal shine, lilac sky) and removed the W key from the ice editor. No image generator was used.
+
+## Level 7, "Counter Spin": trapdoor, snowball cannon and rotor (29 Nov 2026)
+
+- Tool: Claude Code (Claude Fable 5.2), directed by Arya.
+- Arya's brief: a written level spec from the team (top-hinged trapdoor reversed to escape; a cannon whose reversed snowballs first hit a button that flips a rotor, then carry you over a spike pit under it).
+- Claude wrote: the trapdoor, cannon, rideable snowball, button and rotor (they move in real time; Q plays the nearest recording backwards), level 7 with its hints, the drawing, and the checks in `test/logic.test.js`.
+- Tuned by an automated sweep of entry timings, as the spec asks: with the rotor against you 0 of 74 timings cross; once flipped 56 of 74 do (76%).
+- Claude chose (Arya can overrule): the door and each shot record themselves, so nothing has to be recorded by hand; a snowball pushes and never kills; the trajectory is flat, not ballistic; three blades; a blade moving with you at close to your speed brushes past, otherwise it knocks you off; the cannon holds fire while a ball is returning and for 2.5 s after; a checkpoint sits just past the door.
+- Not done from the spec: reversing inside the editor (Q in the game does it), cosmetic extra blades, new sounds. Not played by hand, and not independently reviewed.
