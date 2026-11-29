@@ -388,42 +388,40 @@ const LEVELS = [
     //     icicle back to the moment before the break (holding A stops there by itself): the sheet mends, and set
     //     down that gently the icicle does not break it again. Hop over it and cross. Wound higher, or all
     //     the way back, it only falls and breaks the sheet again. (Melt it and the sheet never comes back.)
-    //  3. A pit of spikes with a block of ice at its lip (too far from the far icicle to set that off).
-    //     Melt the block and the water fills the pit; slide the pool back and it freezes over. Cross the
-    //     slippery ice, let the far icicle land on it, and climb that up the wall.
-    //  4. The same pit again, but the far wall is seven tiles high. Melt, freeze, cross, let the icicle
-    //     land on the ice, then stand on it and wind it back: a lift, standing on water you froze yourself.
-    //     Let go level with the top and step off before it falls.
+    //  3. A pit of spikes with a block of ice at its lip (too far from the far icicle to set that off),
+    //     and a far wall seven tiles high. Melt the block and the water fills the pit; slide the pool back
+    //     and it freezes over. Cross the slippery ice, let the far icicle land on it, then stand on it and
+    //     wind it back: a lift, standing on water you froze yourself. Step off at the top before it falls.
     name: 'Thaw',
     theme: 'ice',
     noTape: true,             // no R / Q / E tape of your own: R records the ice (opens the time slider)
     softRestart: true,        // T goes back to the checkpoint, so melting the wrong thing costs one room
     hud: { deckY: 3, hintY: 61, hintH: 28 },
-    checkpoints: [[13, 12], [14, 12], [15, 12], [16, 12], [37, 12], [38, 12], [39, 12], [40, 12], [41, 12], [55, 12], [56, 12], [57, 12], [58, 12], [59, 12]],
+    checkpoints: [[13, 12], [14, 12], [15, 12], [16, 12], [37, 12], [38, 12], [39, 12], [40, 12], [41, 12]],
     map: [
-      '############################################################################',
-      '############################################################################',
-      '############################################################################',
-      '#........i###.....i................##..............i.................i.....#',
-      '#.........###......................##......................................#',
-      '#..................................##....................................F.#',
-      '#..................................##.................................######',
-      '#.........###......................##.................................######',
-      '#.........###......................##.................................######',
-      '#.........###......................##...............###...............######',
-      '#.........###......................##...............###...............######',
-      '#.........###.......................................###...............######',
-      '#.P.......###.......................................###...............######',
-      '##################CCCCCCCCCCCCC###########Buuuuuuuuu########Buuuuuuuuu######',
-      '##################.............###########Buuuuuuuuu########Buuuuuuuuu######',
-      '##################^^^^^^^^^^^^^###########B^^^^^^^^^########B^^^^^^^^^######',
-      '############################################################################',
-      '############################################################################',
+      '##########################################################',
+      '##########################################################',
+      '##########################################################',
+      '#........i###.....i................##..............i.....#',
+      '#.........###......................##....................#',
+      '#..................................##..................F.#',
+      '#..................................##...............######',
+      '#.........###......................##...............######',
+      '#.........###......................##...............######',
+      '#.........###......................##...............######',
+      '#.........###......................##...............######',
+      '#.........###.......................................######',
+      '#.P.......###.......................................######',
+      '##################CCCCCCCCCCCCC###########Buuuuuuuuu######',
+      '##################.............###########Buuuuuuuuu######',
+      '##################^^^^^^^^^^^^^###########B^^^^^^^^^######',
+      '##########################################################',
+      '##########################################################',
     ],
     hint(g) {
       const T = CONFIG.TILE, p = g.player, L = g.level;
       const feet = p.y + p.h, col = (p.x + p.w / 2) / T, sc = g.scrub;
-      const [lift, hammer, step, riser] = g.icicles;
+      const [lift, hammer, riser] = g.icicles;
       const on = (q) => p.grounded && Math.abs(feet - q.y) < 1 && p.x + p.w > q.x && p.x < q.x + q.w;
       const busy = (q) => q.state === 'fall' || q.state === 'shake';
       const gone = 'Melted for good. T takes you back to the checkpoint.';
@@ -451,15 +449,13 @@ const LEVELS = [
         if (hammer.state === 'rest') return 'Set down gently, thin ice holds. Hop over.';
         return hammer.tape ? 'From up there it only falls again. Let it, then stop where the ice mends.' : 'Thin ice. Mind what hangs over it.';
       }
-      const last = col >= 55, pool = g.pools[last ? 1 : 0], ic = last ? riser : step;   // rooms 3 and 4
-      if (!last && feet < 9 * T + 1 && col > 52) return 'Drop down. One more.';
-      if (last && feet < 6 * T + 1 && col > 70) return 'Grab the flag.';
+      const pool = g.pools[0], ic = riser;                           // room 3
+      if (feet < 6 * T + 1 && col > 52) return 'Grab the flag.';
       if (ic.state === 'gone') return gone;
-      if (!pool.wet) return last ? 'You know this one. But look how high that wall is.' : 'Spikes, and a block of ice at the edge. R: meltwater has to go somewhere.';
+      if (!pool.wet) return 'Spikes, and a block of ice at the edge. R: meltwater has to go somewhere.';
       if (pool.at > POOL_SOLID) return 'Deep, cold water. It was not always water.';
       if (busy(ic)) return on(ic) ? 'It will not wait. Step off.' : 'Stand clear.';
       if (!ic.tape) return 'Slippery. Something hangs over the far end.';
-      if (!last) return 'It landed flat side up.';
       return on(ic) ? 'R. Wind it back up, and step off at the top.' : 'Too high even from the icicle. But it remembers being higher.';
     },
   },
@@ -2188,6 +2184,10 @@ function startBrowser() {
         if (!sprite('water', c * T, r * T, T + 0.5, T + 0.5)) { ctx.fillStyle = '#2f7fc0'; ctx.fillRect(c * T, r * T, T + 0.5, T + 0.5); }
         ctx.globalAlpha = (1 - f) * 0.55;                              // frost creeping in
         ctx.fillStyle = '#eaf9ff'; ctx.fillRect(c * T, r * T, T + 0.5, T + 0.5);
+        for (let rr2 = r + 1; rr2 < game.level.H && game.level.spikes[rr2][c] && !q.cells.some((k) => k[0] === c && k[1] === rr2); rr2++) {   // and on down over the spikes under it
+          ctx.globalAlpha = 0.6 + 0.25 * f;
+          if (!sprite('water', c * T, rr2 * T, T + 0.5, T + 0.5)) { ctx.fillStyle = '#2f7fc0'; ctx.fillRect(c * T, rr2 * T, T + 0.5, T + 0.5); }
+        }
         if (r * T === q.y) {                                           // a moving glint on the surface
           ctx.globalAlpha = 0.8; ctx.fillStyle = '#eaf9ff';
           const w = reduced ? 0 : Math.sin(clock * 2 + c * 1.3) * 3;
@@ -2257,7 +2257,7 @@ function startBrowser() {
         const d = Math.hypot(cx - clamp(cx, o.x, o.x + o.w), cy - clamp(cy, o.y, o.y + o.h));
         if (d < bd) { best = o; bd = d; }
       }
-      if (best) keycap(best.kind === 'pool' ? clamp(cx, best.x + 14, best.x + best.w - 14) : best.x + best.w + 14, best.kind === 'pool' ? best.y - 16 : best.y + 12, 'F', PAL.ice, false, 0.9);
+      if (best) keycap(best.kind === 'pool' ? clamp(cx, best.x + 14, best.x + best.w - 14) : best.x + best.w + 14, best.kind === 'pool' ? best.y - 16 : best.y + 12, game.level.def.noTape ? 'R' : 'F', game.level.def.noTape ? PAL.rec : PAL.ice, false, 0.9);
     }
   }
   // The time slider: sits where the tape deck is while time is paused.
