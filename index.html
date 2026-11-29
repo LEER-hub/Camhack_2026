@@ -40,13 +40,13 @@
 'use strict';
 
 /* =====================================================================
-   OUT OF SYNC  -  prototype, level 1
+   OUT OF SYNC
    One file, no dependencies. Sections:
      1. CONFIG     numbers you can tune
      2. LEVELS     ASCII maps (add a level by adding an entry)
      3. TAPE OPS   reverse / speed / overlay / mirror
      4. PHYSICS    tile collisions
-     5. GAME       player, recording, echo playback (no DOM, so it can be tested)
+     5. GAME       player, recording, echo playback, icicles (no DOM, so it can be tested)
      6. BROWSER    input, sound, drawing, main loop
 
    How the tape works
@@ -56,6 +56,13 @@
        Walking frames just walk you, and need ground. No ground, the echo ends.
      - Q plays the frames last-to-first with every step undone, so a fall
        becomes a launch of exactly the same height.
+     - TAB opens the motion editor (on levels that allow it). There the saved
+       recording can be cropped, rotated, sped up or slowed down, like a clip
+       in a video editor. The original take is never lost.
+     - Objects have tapes too. An icicle records its own fall. Press F next to
+       it (or click it) and the game pauses with a time slider for that icicle:
+       slide back and it rises, flat side up, carrying you with it. Stop anywhere.
+       Ice blocks, pools, snowballs and drips have sliders too (section 5).
    ===================================================================== */
 
 /* ============================== 1. CONFIG ============================== */
@@ -80,6 +87,9 @@ const CONFIG = {
   COYOTE: 0.08,                  // seconds you can still jump after leaving a ledge
   JUMP_BUFFER: 0.10,             // seconds a jump press is remembered before landing
 
+  ICE_ACCEL: 650,                // slippery ice: slow to get going ...
+  ICE_FRICTION: 260,             // ... and slow to stop
+
   TAPE_SECONDS: 3,
   AUTOSTOP_ON_LAND: true,        // a recording ends when you land (keeps tapes clean)
   ECHO_NEEDS_GROUND: true,       // echoes can only start while standing
@@ -89,6 +99,13 @@ const MAX_FRAMES = Math.round(CONFIG.TAPE_SECONDS / CONFIG.DT);
 
 /* ============================== 2. LEVELS ==============================
    Legend:   #  rock      .  air      P  player start      F  flag (goal)
+             ^  spikes (touch them and the level restarts)
+             h  fireball that patrols left and right      v  fireball that patrols up and down
+             i  icicle, two tiles tall, hanging from the rock above (see "icicles" in section 5)
+             I  slippery ice      C  cracked ice (a falling icicle smashes through the whole sheet)
+             j J  twin icicles (j hangs, J has fallen)      B  ice block      u  dry basin      w  water
+             O o  snowball (O where it stopped, o where it set off)      d  drip that can grow an icicle
+             (all of those have a time slider: see "things with a timeline" in section 5)
    Every row must be the same length. One character is one tile.          */
 const LEVELS = [
   {
@@ -137,6 +154,321 @@ const LEVELS = [
       return 'Tape saved. Q plays it backwards, E plays it forwards. The dotted lines show where you would go.';
     },
   },
+  {
+    // Built from Sachin's Tiled map (map1.tmx, Collision and Kill layers), one Tiled tile = one tile here.
+    // Two columns of rock are added on the right so the level fills the screen.
+    name: 'The Long Drop',
+    padBottom: 44,     // lets the camera sit low enough to show the spikes above the key legend
+    map: [
+      '..........##..................##',
+      '..........##..................##',
+      '.P........##..................##',
+      '###.......##...............F..##',
+      '###.......#...............######',
+      '####......#...................##',
+      '####......#...................##',
+      '####............#######.......##',
+      '####..........................##',
+      '####..........................##',
+      '####..........................##',
+      '####..........................##',
+      '#####.........................##',
+      '#####.........................##',
+      '#####.........................##',
+      '###########...................##',
+      '###########...................##',
+      '###########...................##',
+      '###########...................##',
+      '###########^^^^^^^^^^^^^^^^^^^##',
+    ],
+    hint(g) {
+      const T = CONFIG.TILE, p = g.player, half = p.w / 2, tape = g.tape;
+      const feet = p.y + p.h, mid = p.x + half;
+      const straight = !!tape && Math.abs(tape.pts[tape.pts.length - 1][0]) < 20;
+      // Lift = the recorded rise plus the coast from the speed the recording started with.
+      const f0 = tape && tape.frames[0];
+      const carry = f0 && f0.air && f0.dy > 0 ? Math.pow(Math.min(f0.dy / CONFIG.DT, CONFIG.MAX_FALL), 2) / (2 * CONFIG.GRAVITY) : 0;
+      const lift = tape ? tape.rise + carry : 0;
+      const tall = lift >= 9.5 * T;                          // enough for floor to slab, with room to lean
+      const at = (row) => p.grounded && Math.abs(feet - row * T) < 1;
+      const onTop = at(3) && mid < 3 * T + half;
+      const onFloor = at(15) && p.x < 11 * T;
+      const onSlab = at(7) && mid > 16 * T - half && mid < 23 * T + half;
+      const onBridge = at(4) && mid > 26 * T - half;
+      const RECORD = 'Press R, then run off the edge holding D. Record the whole drop.';
+      if (g.won) return '';
+      if (g.rec) { g.flags.air = ''; return g.rec.frames.length ? 'Recording. It stops when you land, or press R.' : 'Armed. Recording starts when you move.'; }
+      if (g.echo) {
+        g.flags.air = '';
+        if (g.echo.kind !== 'reverse' || !tall) return 'A / D to lean  ·  Q or E to cancel';
+        if (!straight) {
+          if (g.echo.endX < 5 * T + 4) return 'Too far left. Let it finish, then step right and try again.';
+          g.flags.air = 'Press R now and fall straight down. Hands off.';
+          return 'At the top, press R and fall straight down. Hands off.';
+        }
+        if (mid > 14 * T) return 'A / D to lean  ·  Q or E to cancel';
+        g.flags.air = 'Keep holding D until you land.';
+        return g.flags.air;
+      }
+      if (!p.grounded) return g.flags.air || '';
+      g.flags.air = '';
+      if (onBridge) return 'Grab the flag.';
+      if (feet < T && mid > 26 * T) return 'Drop down to the flag.';
+      if (onSlab) {
+        if (!tape) return 'No tape. Press T to restart.';
+        if (lift < 3.5 * T) return 'That tape will not reach the bridge. Press T to restart.';
+        return mid < 21.5 * T ? 'Walk to the right-hand end.' : 'Press Q and hold D for the bridge.';
+      }
+      if (onTop) {
+        if (!tape || !tall) return RECORD;
+        return straight ? 'Tape kept. Walk down to the floor and launch again.' : 'Tape kept. Drop to the floor, step right, then press Q.';
+      }
+      if (!tape) return 'No tape down here. Press T, then press R before you drop.';
+      if (!tall) return 'That tape is too short. Press T and record the whole drop in one go.';
+      if (onFloor) {
+        if (!straight) {
+          const pv = previewEcho(g, 'reverse');
+          if (pv && pv.end.x < 5 * T + 12) return 'This tape drags you back left. Take a few steps right first.';
+          return 'Press Q, hands off. At the top, press R and fall straight down.';
+        }
+        return mid < 10.4 * T ? 'A straight tape. Walk right, to the very edge by the spikes.' : 'Press Q and D together. Hold D until you land.';
+      }
+      return 'Q plays your tape backwards. The dotted lines show where you would go.';
+    },
+  },
+  {
+    // You may record once. Every move after that is cut from that one take in the motion editor (TAB).
+    name: 'One Take',
+    editor: true,          // TAB opens the motion editor on this level
+    oneTake: true,         // R only works until a tape is saved
+    pinned: true,          // no leaning while a tape pins you under a ceiling
+    checkpoints: [[2, 13], [3, 13], [4, 13], [7, 13], [10, 11], [20, 11], [21, 11], [22, 11], [11, 3], [12, 3], [13, 3]],
+    map: [
+      '##############.........#########',
+      '...#...................####.....',
+      '.P.#............................',
+      '##.#............................',
+      '##.#.......###..............#.F.',
+      '##.#...............#...^^^^^####',
+      '##.#^^^^^^^^^^^^^^^#...#########',
+      '##.#################...#########',
+      '##.#################...#########',
+      '##.#################...#########',
+      '##.####...##########...#########',
+      '##.####................#########',
+      '##.####...##^^^^^^^^############',
+      '##........######################',
+      '#####^^#^^######################',
+      '################################',
+      '################################',
+      '################################',
+    ],
+    hint(g) {
+      const T = CONFIG.TILE, p = g.player, tape = g.tape;
+      const feet = p.y + p.h, mid = p.x + p.w / 2;
+      const at = (row) => p.grounded && Math.abs(feet - row * T) < 1;
+      if (g.won) return '';
+      if (g.rec) return g.rec.frames.length ? 'Recording your one take. It stops when you land.' : 'Armed. Step off the edge and fall.';
+      if (g.echo) return 'A / D to lean  ·  Q or E to cancel';
+      if (!p.grounded) return '';
+      if (!tape) return at(3) ? 'One take only. Stand at the edge, press R, then step off and fall.' : 'No take. Press T, then press R before you fall.';
+      if (tape.raw.reduce((sum, f) => sum + f.dy, 0) < 10 * T) return 'That take is not the whole fall. Press T and record the drop.';
+      if (at(3)) return 'Take kept. Drop down the shaft.';
+      if (at(14) && mid < 5 * T) return 'TAB: rotate the fall into a dash right. Crop the end to stop on the stone.';
+      if (at(14)) return 'Jump up to the ledge on the right.';
+      if (at(12) && mid < 16 * T) return 'A long gap. TAB: X to undo the crop, rotate to a dash right, then E.';
+      if (at(12)) return 'Up and left. TAB: no rotation, half speed. From mid-floor, Q and hold A.';
+      if (at(4) && mid < 16 * T) return 'Last cut. TAB: rotate into a dash. Press E and hold D.';
+      if (at(5) && mid > 27 * T) return 'Grab the flag.';
+      return 'TAB to edit your take. The dotted lines show where it would carry you.';
+    },
+  },
+  {
+    // Level 1's chasm again, now with fireballs in the pit and missiles if you dawdle.
+    name: 'Hot Pursuit',
+    missiles: { after: 25, every: 4 },
+    map: [
+      '................................',
+      '................................',
+      '................................',
+      '................v...............',
+      '................................',
+      '...P............................',
+      '#########.......................',
+      '#########...................F...',
+      '#########.............##########',
+      '#########...v.........##########',
+      '#########.........h...##########',
+      '#########.............##########',
+      '#########..........v..##########',
+      '#########.............##########',
+      '#########.............##########',
+      '#########.....h.......##########',
+      '################################',
+      '################################',
+    ],
+    hint(g) {
+      const T = CONFIG.TILE, p = g.player;
+      const feet = p.y + p.h, mid = p.x + p.w / 2;
+      if (g.won) return '';
+      if (g.echo) return 'A / D to lean  ·  Q or E to cancel';
+      if (g.rec) return g.rec.frames.length ? 'Recording. It stops when you land, or press R.' : 'Armed. Recording starts when you move.';
+      if (!p.grounded) return '';
+      if (feet < 9 * T && mid > 22 * T) return 'Grab the flag.';
+      if (feet < 9 * T) return g.tape ? 'Tape kept. Drop in and cross the pit.' : 'The same chasm, on fire. Press R, then drop into the pit.';
+      if (!g.tape || g.tape.rise < 8 * T + 2) return 'No tape for the climb. Press T, then press R before you drop.';
+      return mid > 17 * T ? 'Pick your moment. Press Q and hold D.' : 'Jump the fireball on the floor. Head for the far wall.';
+    },
+  },
+  {
+    // Ice cave. Icicles fall when you walk under them, and each one remembers its fall.
+    // F opens an icicle's time slider: slide back and it rises (a lift), forward and it comes down.
+    // Route: run under the first icicle. Let the second one land, stand on it, F, slide back, and ride
+    // it up to the gallery. The third smashes the cracked ice: press R and drop down the hole,
+    // jump the spikes off the slippery ice, then Q your own fall to climb to the flag.
+    // The gallery is 6 tiles above a fallen icicle. The best tape you can make down here (a jump
+    // off an icicle) rises 5.2 tiles, so the lift is the only way up.
+    name: 'Cold Snap',
+    theme: 'ice',
+    hud: { deckY: 3, hintY: 61, hintH: 28 },      // keep the panels on the rock at the top, clear of the icicles
+    checkpoints: [[12, 13], [13, 13], [18, 5], [19, 5], [20, 5]],
+    map: [
+      '################################',
+      '################################',
+      '################################',
+      '###########......i...i..########',
+      '###########.............########',
+      '###########.............########',
+      '###########.......###C##########',
+      '###########.......#............#',
+      '###########.......#...........F#',
+      '#.....i...........#..........###',
+      '#.................#..........###',
+      '#.................#..........###',
+      '#.................#..........###',
+      '#.P...............#..........###',
+      '###################..........###',
+      '###################.......^^.###',
+      '########################IIII####',
+      '################################',
+    ],
+    hint(g) {
+      const T = CONFIG.TILE, p = g.player, tape = g.tape;
+      const feet = p.y + p.h, mid = p.x + p.w / 2;
+      const [lift, drill, first] = g.icicles, picked = g.scrub && g.scrub.o;
+      const on = (ic) => p.grounded && Math.abs(feet - ic.y) < 1 && mid > ic.x - 9 && mid < ic.x + ic.w + 9;
+      const climbs = !!tape && tape.rise > 7 * T + 6;            // enough tape for the last wall
+      if (g.won) return '';
+      if (g.echo) return 'A / D to lean  ·  Q or E to cancel';
+      if (picked) return on(picked) ? 'Hold A to wind it back up. F when you are level with the ledge.' : 'A / D slide its time. Stand on it first for a lift. F lets go.';
+      if (g.rec) return g.rec.frames.length ? 'Recording. It stops when you land.' : (mid > 18 * T && feet < 7 * T ? 'Armed. Now drop into the hole.' : 'Armed. Recording starts when you move.');
+      if (!p.grounded) return '';
+      if (mid > 19 * T && feet > 6 * T + 1) {                     // the deep chamber
+        if (mid > 29 * T) return 'Grab the flag.';
+        if (!climbs) return on(drill) ? 'No tape for the climb. F, then wind the icicle back up to record the drop.' : 'No tape for the climb. Stand on the icicle and press F.';
+        if (mid > 28 * T) return 'Press Q and hold D.';
+        return on(drill) ? 'Tape kept. Hop down and head right.' : 'Ice is slippery. Take a run-up and jump the spikes.';
+      }
+      if (mid < 18 * T) {                                         // the tunnel and the tall hall
+        if (first.state !== 'rest' && mid < 11 * T) return 'Icicles fall when you walk under them. Do not stop.';
+        if (lift.state === 'hang') return mid < 11 * T ? 'It landed flat side up. You can stand on those.' : 'Another one. Set it off, then step back.';
+        if (lift.state !== 'rest') return 'Stand clear.';
+        return on(lift) ? 'Press F, then hold A to wind its fall back.' : 'Too high to jump. Stand on the icicle.';
+      }
+      if (g.level.ice[6][21]) return drill.state === 'hang' ? 'Cracked ice. Let an icicle do the digging.' : drill.state === 'held' ? 'The ice mended. F on the icicle and slide it forward again.' : 'Stand clear.';   // the gallery
+      return climbs ? 'Tape kept. Drop in.' : 'A deep hole. Press R, then drop in.';
+    },
+  },
+  {
+    // Five rooms, one idea each, and no tape of your own: only the ice remembers in here.
+    //  1. The ledge is too high. Let the icicle fall, stand on it, F, and wind it back. All the way up is a
+    //     dead end: stop level with the tunnel. (Melt it and there is no way up.)
+    //  2. Thin ice over spikes, and an icicle that smashes the whole sheet before you can cross. Wind the
+    //     icicle back past the break and the sheet mends, but wound all the way back it only falls again.
+    //     Stop it in mid air, above head height, and walk under it. (Melt it and the sheet never comes back.)
+    //  3. A dry pit of spikes. Melt the ice block and the water runs into the pit; slide the pool back and
+    //     it freezes over. Cross the slippery ice, let the far icicle land on it, and climb that.
+    //  4. A trench of spikes. The snowball rolled here from the far side: stand on it and wind it back.
+    //     Then give the drip time to grow into an icicle, set it off, and climb it.
+    //  5. Twins on a pulley: one rises as the other falls. Lower the near one, ride it up (the far one
+    //     comes down and blocks the crawl), step off, then lower the near one again to lift the far one.
+    name: 'Thaw',
+    theme: 'ice',
+    noTape: true,             // R, Q and E are frozen: this level is all time sliders
+    softRestart: true,        // T goes back to the checkpoint, so melting the wrong thing costs one room
+    hud: { deckY: 3, hintY: 61, hintH: 28 },
+    checkpoints: [[13, 12], [14, 12], [15, 12], [16, 12], [37, 12], [38, 12], [39, 12], [40, 12], [41, 12], [53, 12], [54, 12], [76, 12], [77, 12], [78, 12], [79, 12], [80, 12]],
+    map: [
+      '###############################################################################################',
+      '###############################################################################################',
+      '###############################################################################################',
+      '#........i###.....i................##............i......................d..........j####J######',
+      '#.........###......................##.................................................##.##...#',
+      '#..................................##.......................................................F.#',
+      '#..................................##.B.............................................###########',
+      '#.........###......................##.B.............................................###########',
+      '#.........###......................##.##............................................###########',
+      '#.........###......................##.............###....................###........###########',
+      '#.........###......................##.............###....................###........###########',
+      '#.........###.....................................###....................###........###########',
+      '#.P.......###.....................................###...O...........o....###........###########',
+      '##################CCCCCCCCCCCCC###########uuuuuuuu#######^^^^^^^^^^############################',
+      '##################.............###########uuuuuuuu#############################################',
+      '##################^^^^^^^^^^^^^###########^^^^^^^^#############################################',
+      '###############################################################################################',
+      '###############################################################################################',
+    ],
+    hint(g) {
+      const T = CONFIG.TILE, p = g.player, L = g.level;
+      const feet = p.y + p.h, col = (p.x + p.w / 2) / T, sc = g.scrub;
+      const [lift, hammer, step, near, far, grown] = g.icicles;
+      const on = (q) => p.grounded && Math.abs(feet - q.y) < 1 && p.x + p.w > q.x && p.x < q.x + q.w;
+      const gone = 'Melted for good. T takes you back to the checkpoint.';
+      if (g.won) return '';
+      if (sc) {
+        const o = sc.o;
+        if (o.kind === 'icicle' && o.twin) return 'A / D slide both twins. One rises as the other falls.';
+        if (o.kind === 'icicle') return o.melt > 0 ? 'Let go of it melted and it is gone for good.' : 'A / D slide its time. It can stop anywhere. F lets go.';
+        if (o.kind === 'block') return 'A / D melt it or freeze it. Meltwater runs downhill.';
+        if (o.kind === 'pool') return 'A / D. Left is colder.';
+        if (o.kind === 'ball') return 'It grew as it rolled here. A sends it back.';
+        return 'D gives it time to grow.';
+      }
+      if (!p.grounded) return '';
+      if (col < 13) {                                                 // room 1
+        if (lift.state === 'gone') return gone;
+        if (!lift.tape) return lift.state === 'hang' ? 'Set the icicle off, then step back.' : 'Stand clear.';
+        if (lift.state === 'fall' || lift.state === 'shake') return 'Stand clear.';
+        return on(lift) ? 'Press F to bend its time.' : 'The tunnel is too high to jump. The icicle remembers being higher.';
+      }
+      if (col < 37) {                                                 // room 2
+        if (col > 30.5) return 'Onwards.';
+        if (hammer.state === 'gone') return gone;
+        if (hammer.state === 'fall' || hammer.state === 'shake') return 'Stand clear.';
+        if (!L.ice[13][20]) return 'Wind the icicle back and what it broke mends with it.';
+        if (hammer.state === 'held') return 'Mended, and it cannot fall while its time stands still.';
+        return hammer.tape ? 'Wound all the way back, it will only fall again.' : 'Thin ice. Mind what hangs over it.';
+      }
+      if (col < 53) {                                                 // room 3
+        const pool = g.pools[0];
+        if (feet < 9 * T + 1 && col > 50) return 'Drop down.';
+        if (step.state === 'gone') return gone;
+        if (!pool.wet) return 'Spikes below, an ice block above. Meltwater has to run somewhere.';
+        if (pool.at > POOL_SOLID) return 'Deep, cold water. It was not always water.';
+        if (step.state === 'fall' || step.state === 'shake') return 'Stand clear.';
+        return step.tape ? 'It landed flat side up.' : 'Slippery. Something hangs over the far end.';
+      }
+      if (col < 76) {                                                 // room 4
+        if (feet < 9 * T + 1 && col > 73) return 'Drop down.';
+        if (col < 67) return on(g.balls[0]) ? 'Press F to bend its time.' : g.balls[0].at < 20 ? 'It went home without you. F calls it back.' : 'The snowball rolled here from the far side, growing as it came.';
+        if (!grown) return 'A slow drip. All it needs is time.';
+        if (grown.state === 'gone') return gone;
+        return grown.tape ? 'It landed flat side up.' : 'Now set it off.';
+      }
+      if (col > 84) return far.at > 1 ? 'The twin is in the way. Its other half is behind you.' : 'Through you go.';
+      return on(near) ? 'Ride it up, and watch the other twin.' : 'Twin icicles share one stretch of time.';
+    },
+  },
 ];
 
 /* ============================= 3. TAPE OPS =============================
@@ -144,8 +476,9 @@ const LEVELS = [
      dx, dy  how far the player moved that tick
      air     true if the player was off the ground at any point in the tick
      yf      which axis moved first (needed so a reversed tape retraces exactly)
-   reverse is wired to Q. speed, overlay and mirror are written and tested,
-   but not bound to keys yet.                                              */
+   reverse is wired to Q. crop, rotate and speed are used by the motion editor
+   (TAB). mirror and overlay are written and tested, but not used: a mirror is
+   two rotations of a straight move, so the editor does not need it.         */
 const TapeOps = {
   // Play it backwards: last frame first, every step undone.
   reverse(frames) {
@@ -190,6 +523,23 @@ const TapeOps = {
   mirror(frames) {
     return frames.map(f => ({ dx: -f.dx, dy: f.dy, air: f.air, yf: f.yf }));
   },
+  // Turn the whole movement clockwise by k quarter turns: a fall (down) becomes a dash left, then a rise, then a dash right.
+  // A quarter turn makes walking into climbing, so those frames go on rails.
+  rotate(frames, k) {
+    k = ((k % 4) + 4) % 4;
+    if (!k) return frames.slice();
+    const odd = k % 2 === 1;
+    return frames.map(f => {
+      let dx = f.dx, dy = f.dy;
+      for (let i = 0; i < k; i++) { const t = dx; dx = -dy; dy = t; }
+      return { dx: dx + 0, dy: dy + 0, air: f.air || odd, yf: odd ? !f.yf : f.yf };
+    });
+  },
+  // Keep only frames a (included) to b (not included).
+  crop(frames, a, b) {
+    a = Math.max(0, a | 0);
+    return frames.slice(a, Math.max(a, b | 0));
+  },
 };
 
 /* ============================== 4. PHYSICS ============================== */
@@ -206,12 +556,24 @@ function approach(v, target, step) {
 function parseLevel(def) {
   const T = CONFIG.TILE, rows = def.map, H = rows.length, W = rows[0].length;
   let spawn = null, flag = null;
+  const spikes = rows.map(() => new Uint8Array(W)), fires = [];
+  const ice = rows.map(() => new Uint8Array(W)), icicles = [];      // ice: 1 slippery, 2 cracked
+  const blocks = [], drips = [], basin = [], ballEnds = [];
   const grid = rows.map((row, r) => {
     if (row.length !== W) throw new Error('Level "' + def.name + '": row ' + r + ' is ' + row.length + ' wide, expected ' + W);
     const cells = new Uint8Array(W);
     for (let c = 0; c < W; c++) {
       const ch = row[c];
       if (ch === '#') cells[c] = 1;
+      else if (ch === 'I') { cells[c] = 1; ice[r][c] = 1; }
+      else if (ch === 'C') { cells[c] = 1; ice[r][c] = 2; }
+      else if (ch === 'i' || ch === 'j' || ch === 'J') icicles.push({ c, r, twin: ch === 'i' ? '' : ch === 'j' ? 'up' : 'down' });
+      else if (ch === 'B') { if (r > 0 && rows[r - 1][c] === 'B') blocks[blocks.length - 1 - blocks.slice().reverse().findIndex((q) => q.c === c)].n++; else blocks.push({ c, r, n: 1 }); }
+      else if (ch === 'u' || ch === 'w') basin.push({ c, r, wet: ch === 'w' });
+      else if (ch === 'O' || ch === 'o') ballEnds.push({ c, r, big: ch === 'O' });
+      else if (ch === 'd') drips.push({ c, r });
+      else if (ch === '^') spikes[r][c] = 1;
+      else if (ch === 'h' || ch === 'v') fires.push({ c, r, dir: ch });
       else if (ch === 'P') spawn = { c, r };
       else if (ch === 'F') flag = { c, r };
     }
@@ -219,8 +581,34 @@ function parseLevel(def) {
   });
   if (!spawn) throw new Error('Level "' + def.name + '" has no P (player start)');
   if (!flag) throw new Error('Level "' + def.name + '" has no F (flag)');
+  // Basin cells that touch make one pool.
+  const pools = [];
+  for (const cell of basin) {
+    if (cell.pool) continue;
+    const pool = { cells: [], wet: cell.wet }, todo = [cell];
+    cell.pool = pool;
+    while (todo.length) {
+      const q = todo.pop();
+      pool.cells.push([q.c, q.r]);
+      for (const o of basin) if (!o.pool && Math.abs(o.c - q.c) + Math.abs(o.r - q.r) === 1) { o.pool = pool; todo.push(o); }
+    }
+    pools.push(pool);
+  }
+  // A snowball: 'O' where it stopped, 'o' where it set off, on the same row.
+  const balls = [];
+  for (const e of ballEnds) {
+    if (!e.big) continue;
+    const from = ballEnds.find((o) => !o.big && o.r === e.r && !o.used);
+    if (!from) throw new Error('Level "' + def.name + '": snowball O at row ' + e.r + ' needs an o on the same row');
+    from.used = true;
+    balls.push({ c0: from.c, c1: e.c, r: e.r });
+  }
   return {
-    name: def.name, def, W, H, grid, pxW: W * T, pxH: H * T,
+    name: def.name, def, W, H, grid, spikes, fires, pxW: W * T, pxH: H * T,
+    ice, icicles, blocks, pools, balls, drips,
+    boxes: [],                                     // boxes: solid things that move (icicles, ice blocks, snowballs)
+    grid0: grid.map((row) => row.slice()), ice0: ice.map((row) => row.slice()),   // as built, so smashed ice comes back on a restart
+    camBottom: H * T + (def.padBottom || 0),      // the camera may show this far down (padBottom px of rock under the map)
     spawn: { x: spawn.c * T + (T - CONFIG.PLAYER_W) / 2, y: (spawn.r + 1) * T - CONFIG.PLAYER_H },
     flag: { c: flag.c, r: flag.r, x: flag.c * T, y: (flag.r - 1) * T, w: T, h: 2 * T },
     // Outside the map: walls at the sides, floor below, open sky above.
@@ -232,19 +620,29 @@ function parseLevel(def) {
   };
 }
 
-function overlapsSolid(level, x, y, w, h) {
+function overlapsTiles(level, x, y, w, h) {
   const T = CONFIG.TILE;
   const c0 = Math.floor((x + EPS) / T), c1 = Math.floor((x + w - EPS) / T);
   const r0 = Math.floor((y + EPS) / T), r1 = Math.floor((y + h - EPS) / T);
   for (let r = r0; r <= r1; r++) for (let c = c0; c <= c1; c++) if (level.solid(c, r)) return true;
   return false;
 }
+// The moving box (an icicle) this rectangle overlaps, if any. skip: a box to ignore, e.g. the one being moved.
+function hitBox(level, x, y, w, h, skip) {
+  for (const q of level.boxes) {
+    if (q !== skip && q.h > EPS && x + EPS < q.x + q.w && x + w - EPS > q.x && y + EPS < q.y + q.h && y + h - EPS > q.y) return q;
+  }
+  return null;
+}
+function overlapsSolid(level, x, y, w, h, skip) {
+  return overlapsTiles(level, x, y, w, h) || !!hitBox(level, x, y, w, h, skip);
+}
 
-function onGround(level, b) { return overlapsSolid(level, b.x, b.y + 1, b.w, b.h); }
+function onGround(level, b) { return overlapsSolid(level, b.x, b.y + 1, b.w, b.h, b); }
 
 // Moves a body {x, y, w, h} by (dx, dy), stopping at solid tiles.
 // yFirst picks the axis order. Returns what actually happened.
-function moveBody(level, b, dx, dy, yFirst) {
+function moveBody(level, b, dx, dy, yFirst, skip) {
   const T = CONFIG.TILE, x0 = b.x, y0 = b.y;
   const out = { dx: 0, dy: 0, hitX: 0, hitY: 0 };
   const n = Math.max(1, Math.ceil(Math.max(Math.abs(dx), Math.abs(dy)) / MAX_SUBSTEP));
@@ -255,16 +653,22 @@ function moveBody(level, b, dx, dy, yFirst) {
       if (doY) {
         if (sy === 0) continue;
         b.y += sy;
-        if (overlapsSolid(level, b.x, b.y, b.w, b.h)) {
+        if (overlapsTiles(level, b.x, b.y, b.w, b.h)) {
           if (sy > 0) { b.y = Math.floor((b.y + b.h - EPS) / T) * T - b.h; out.hitY = 1; }
           else { b.y = (Math.floor((b.y + EPS) / T) + 1) * T; out.hitY = -1; }
+        }
+        for (let k = 0, q; k < 4 && (q = hitBox(level, b.x, b.y, b.w, b.h, skip || b)); k++) {
+          if (sy > 0) { b.y = q.y - b.h; out.hitY = 1; } else { b.y = q.y + q.h; out.hitY = -1; }
         }
       } else {
         if (sx === 0) continue;
         b.x += sx;
-        if (overlapsSolid(level, b.x, b.y, b.w, b.h)) {
+        if (overlapsTiles(level, b.x, b.y, b.w, b.h)) {
           if (sx > 0) { b.x = Math.floor((b.x + b.w - EPS) / T) * T - b.w; out.hitX = 1; }
           else { b.x = (Math.floor((b.x + EPS) / T) + 1) * T; out.hitX = -1; }
+        }
+        for (let k = 0, q; k < 4 && (q = hitBox(level, b.x, b.y, b.w, b.h, skip || b)); k++) {
+          if (sx > 0) { b.x = q.x - b.w; out.hitX = 1; } else { b.x = q.x + q.w; out.hitX = -1; }
         }
       }
     }
@@ -276,14 +680,43 @@ function moveBody(level, b, dx, dy, yFirst) {
 /* =============================== 5. GAME =============================== */
 const NO_INPUT = { left: false, right: false, jump: false, jumpPressed: false, rec: false, fwd: false, rev: false, restart: false };
 
-function createGame(levelIndex) {
-  const g = { levelIndex, level: parseLevel(LEVELS[levelIndex]), events: [] };
+function createGame(level) {
+  const custom = typeof level !== 'number';
+  const g = { levelIndex: custom ? -1 : level, level: parseLevel(custom ? level : LEVELS[level]), events: [] };
   resetLevel(g);
   return g;
 }
 
 function resetLevel(g) {
-  const C = CONFIG, s = g.level.spawn;
+  const C = CONFIG, L = g.level, s = L.spawn;
+  for (let r = 0; r < L.H; r++) { L.grid[r].set(L.grid0[r]); L.ice[r].set(L.ice0[r]); }     // smashed ice grows back
+  L.boxes = [];
+  g.icicles = L.icicles.map((q) => newIcicle(q.c, q.r));
+  const twins = g.icicles.filter((ic, i) => L.icicles[i].twin);          // twins pair up in map order
+  for (let i = 0; i + 1 < twins.length; i += 2) { twins[i].twin = twins[i + 1]; twins[i + 1].twin = twins[i]; }
+  g.icicles.forEach((ic, i) => {
+    if (!ic.twin) return;
+    ic.state = 'twin';
+    setTape(ic, fallTape(L, ic));
+    if (L.icicles[i].twin === 'down') { ic.at = ic.tape.length; ic.y = ic.py = ic.home + ic.cum[ic.at]; }
+  });
+  g.blocks = L.blocks.map((q) => ({ kind: 'block', x: q.c * C.TILE, y: q.r * C.TILE, px: q.c * C.TILE, py: q.r * C.TILE, w: C.TILE, h: q.n * C.TILE, y0: q.r * C.TILE, h0: q.n * C.TILE, at: 0, gone: false }));
+  g.pools = L.pools.map((q) => {
+    const cs = q.cells.map((k) => k[0]), rs = q.cells.map((k) => k[1]);
+    const x = Math.min(...cs) * C.TILE, y = Math.min(...rs) * C.TILE;
+    return { kind: 'pool', cells: q.cells, wet: q.wet, at: POOL_N, x, y, w: (Math.max(...cs) + 1) * C.TILE - x, h: (Math.max(...rs) + 1) * C.TILE - y };
+  });
+  g.balls = L.balls.map((q) => {
+    const o = { kind: 'ball', cx0: (q.c0 + 0.5) * C.TILE, cx1: (q.c1 + 0.5) * C.TILE, floor: (q.r + 1) * C.TILE, at: BALL_N };
+    const b = ballRect(o, BALL_N);
+    o.x = o.px = b.x; o.y = o.py = b.y; o.w = o.h = b.s;
+    return o;
+  });
+  g.drips = L.drips.map((q) => ({ kind: 'drip', c: q.c, r: q.r, x: q.c * C.TILE, y: q.r * C.TILE, w: C.TILE, h: 2 * C.TILE, at: 0, done: false }));
+  g.scrub = null;      // set while the time slider is open: { o: the thing, rider: the box you stand on, ... }
+  g.sel = -1;          // which of g.objs the slider is on (-1: none)
+  g.hit = '';          // set when an icicle lands on you
+  refresh(g);
   g.player = {
     x: s.x, y: s.y, px: s.x, py: s.y, w: C.PLAYER_W, h: C.PLAYER_H,
     vx: 0, vy: 0, facing: 1, grounded: false, coyote: 0, jumpBuf: 0, jumping: false,
@@ -294,10 +727,17 @@ function resetLevel(g) {
   g.echo = null;       // set while a tape is playing
   g.tick = 0;
   g.won = false; g.clearTicks = 0;
-  g.stats = { tapes: 0, echoes: 0 };
+  g.stats = { tapes: 0, echoes: 0, objects: 0 };
   g.note = null;       // short message, e.g. "Echoes start from the ground."
   g.flags = {};        // scratch space for level hints
-  g.cam = { x: 0, y: 0, px: 0, py: 0, tx: 0, ty: g.level.pxH - C.VIEW_H, wide: false };
+  g.checkpoint = null; // last checkpoint tile stood on (levels that list checkpoints)
+  const fireStep = (g.level.def.fireSpeed || 130) * C.DT;
+  g.fireballs = g.level.fires.map((f) => ({
+    x: (f.c + 0.5) * C.TILE, y: (f.r + 0.5) * C.TILE,
+    vx: f.dir === 'h' ? fireStep : 0, vy: f.dir === 'v' ? fireStep : 0,
+  }));
+  g.missiles = [];
+  g.cam = { x: 0, y: 0, px: 0, py: 0, tx: 0, ty: g.level.camBottom - C.VIEW_H, wide: false };
   aimCamera(g);
   g.cam.x = g.cam.px = g.cam.tx; g.cam.y = g.cam.py = g.cam.ty;
   g.events.push({ type: 'reset' });
@@ -308,7 +748,46 @@ function say(g, text) { g.note = { text, ttl: 120 }; }
 /* ---- recording ---- */
 function isIdle(f) { return Math.abs(f.dx) < 1e-9 && Math.abs(f.dy) < 1e-9; }
 
-function makeTape(frames) {
+/* ---- motion editor ----
+   A tape keeps the original take (raw) and an edit. The frames that E and Q
+   play are worked out from the two, so no edit ever destroys the take.
+   Order: crop, then rotate, then speed.                                   */
+const EDIT_SPEEDS = [0.5, 1, 2];
+const CROP_STEP = 2, CROP_MIN = 4;        // frames
+function newEdit(n) { return { a: 0, b: n, speed: 1, rot: 0 }; }
+function isEdited(t) {
+  const e = t.edit;
+  return e.a !== 0 || e.b !== t.raw.length || e.speed !== 1 || e.rot !== 0;
+}
+function applyEdit(raw, e) {
+  let f = TapeOps.crop(raw, e.a, e.b);
+  if (e.rot) f = TapeOps.rotate(f, e.rot);
+  if (e.speed !== 1) f = TapeOps.speed(f, e.speed);
+  return f;
+}
+// One editor action on the saved tape. Returns true if something changed.
+function editTape(g, action) {
+  const t = g.tape;
+  if (!t || !g.level.def.editor || g.echo || g.rec || g.won) return false;
+  const e = Object.assign({}, t.edit), n = t.raw.length, before = JSON.stringify(e);
+  switch (action) {
+    case 'rotate': e.rot = (e.rot + 1) % 4; break;
+    case 'faster': e.speed = EDIT_SPEEDS[Math.min(EDIT_SPEEDS.length - 1, EDIT_SPEEDS.indexOf(e.speed) + 1)]; break;
+    case 'slower': e.speed = EDIT_SPEEDS[Math.max(0, EDIT_SPEEDS.indexOf(e.speed) - 1)]; break;
+    case 'inLeft': e.a = Math.max(0, e.a - CROP_STEP); break;
+    case 'inRight': e.a = Math.max(e.a, Math.min(e.b - CROP_MIN, e.a + CROP_STEP)); break;
+    case 'outLeft': e.b = Math.min(e.b, Math.max(e.a + CROP_MIN, e.b - CROP_STEP)); break;
+    case 'outRight': e.b = Math.min(n, e.b + CROP_STEP); break;
+    case 'reset': Object.assign(e, newEdit(n)); break;
+    default: return false;
+  }
+  if (JSON.stringify(e) === before) return false;
+  g.tape = makeTape(t.raw, e);
+  return true;
+}
+
+function makeTape(raw, edit) {
+  const frames = edit ? applyEdit(raw, edit) : raw;
   let x = 0, y = 0, minX = 0, maxX = 0, minY = 0, maxY = 0;
   const pts = [[0, 0]];
   for (const f of frames) {
@@ -318,6 +797,7 @@ function makeTape(frames) {
     pts.push([x, y]);
   }
   return {
+    raw, edit: edit || newEdit(raw.length),
     frames, pts, seconds: frames.length * CONFIG.DT,
     bounds: { minX, maxX, minY, maxY },
     rise: y - minY,        // how high this tape lifts you when played backwards
@@ -325,7 +805,9 @@ function makeTape(frames) {
 }
 
 function toggleRecording(g) {
+  if (g.level.def.noTape) { say(g, 'Your tape is frozen solid in here. F bends time for the ice instead.'); g.events.push({ type: 'deny' }); return; }
   if (g.rec) { stopRecording(g, 'manual'); return; }
+  if (g.level.def.oneTake && g.tape) { say(g, 'One take only. TAB to edit it, or T to start again.'); g.events.push({ type: 'deny' }); return; }
   g.rec = { frames: [], sawAir: false };
   g.events.push({ type: 'recStart' });
 }
@@ -334,6 +816,7 @@ function stopRecording(g, why) {
   const frames = g.rec.frames;
   g.rec = null;
   while (frames.length && isIdle(frames[frames.length - 1])) frames.pop();   // drop standing still at the end
+  if (g.level.def.oneTake) while (frames.length && !frames[0].air) frames.shift();   // one-take levels: drop the walk-up before the fall
   if (!frames.length) { say(g, 'Nothing recorded.'); g.events.push({ type: 'recCancel' }); return; }
   g.tape = makeTape(frames);
   g.stats.tapes++;
@@ -342,11 +825,13 @@ function stopRecording(g, why) {
 
 /* ---- echo playback ---- */
 function startEcho(g, kind) {
+  if (g.level.def.noTape) { say(g, 'Your tape is frozen solid in here. F bends time for the ice instead.'); g.events.push({ type: 'deny' }); return false; }
   if (!g.tape) { say(g, 'No tape yet. Press R to record.'); g.events.push({ type: 'deny' }); return false; }
   if (CONFIG.ECHO_NEEDS_GROUND && !g.player.grounded) { say(g, 'Echoes start from the ground.'); g.events.push({ type: 'deny' }); return false; }
   const frames = kind === 'reverse' ? TapeOps.reverse(g.tape.frames) : g.tape.frames;
   g.player.vx = 0;                 // start clean, so hands-off playback matches the dotted preview
-  g.echo = { kind, frames, i: 0 };
+  const pv = previewEcho(g, kind);  // where it would end hands-off (hints use this)
+  g.echo = { kind, frames, i: 0, endX: pv ? pv.end.x : g.player.x };
   g.stats.echoes++;
   g.events.push({ type: 'echoStart', kind, seconds: g.tape.seconds });
   return true;
@@ -385,19 +870,370 @@ function previewEcho(g, kind) {
   return { pts, end: { x: b.x, y: b.y }, span };
 }
 
+/* ---- things with a timeline ----
+   You are not the only thing in the cave with a tape. Press F next to one of these
+   (or click it) and the game pauses with a time slider for that one thing:
+     A / D slide its time back and forward, Q / E jump to the next notch, F lets go.
+     W or Space moves on to the next thing nearby.
+   Whatever you leave it at, it stays at. If you were standing on it, you go with it.
+
+     icicle ('i')  hangs from rock, two tiles tall. Walk under it and it shakes, then falls,
+                   killing what it lands on and smashing through cracked ice ('C', the whole
+                   sheet goes). Its fall is its tape. Slide back and it rises, flat side up:
+                   a lift, or a platform stopped in mid air. Ice it smashed mends as it goes
+                   back past it. All the way back and it hangs again (and will fall again).
+                   Slide forward past "landed" and it melts. Let go of a melted one and it is
+                   gone for good.
+     twins ('j' hangs, 'J' has fallen)   a pair of icicles sharing one stretch of time, like a
+                   pulley: slide one up and the other comes down just as far. They never fall
+                   on their own and never melt.
+     ice block ('B')   slide forward and it melts down from the top. Fully melted, it is gone
+                   for good and the water runs into the nearest dry basin.
+     basin ('u' dry, 'w' full)   water kills. Slide a pool back and it freezes: slippery ice
+                   you can walk on. Forward and it thaws again.
+     snowball ('O' where it stopped, 'o' where it set off, same row)   it grew as it rolled.
+                   Slide back and it rolls home, shrinking, and carries you with it.
+     drip ('d' under rock)   slide forward and an icicle grows. Fully grown, it is a real one.  */
+const ICICLE_SHAKE = 24;      // ticks of warning before it falls
+const ICICLE_NEAR = 1.5;      // tiles either side of it that set it off
+const MELT = 60;              // slider ticks to melt an icicle or an ice block away
+const POOL_N = 40, POOL_SOLID = 14;      // a pool's slider: 0 hard frozen ... POOL_N water. Solid up to POOL_SOLID
+const BALL_N = 60, BALL_BIG = 60, BALL_SMALL = 18;   // a snowball's slider and its size (px) at each end
+const DRIP_N = 60;            // slider ticks for a drip to grow into an icicle
+const REACH = 15;             // tiles: how close you have to be to pick something (far enough to call a snowball back across its trench)
+const WATER_RUN = 14;         // tiles: how far meltwater runs to find a dry basin
+
+function newIcicle(c, r) {
+  const T = CONFIG.TILE;
+  return {
+    kind: 'icicle', x: c * T, y: r * T, px: c * T, py: r * T, w: T, h: 2 * T, H: 2 * T, home: r * T,
+    state: 'hang', vy: 0, t: 0, near: false,
+    tape: null,        // its fall, one number per tick: how far it dropped
+    cum: null,         // running total of the tape: cum[k] is how far below home it is after k ticks
+    smash: [],         // cracked ice it broke on the way: { k: after this many ticks, cells }
+    rec: null, recSmash: null,   // set while a fall is being recorded
+    at: 0,             // where it is on its tape (0 hanging ... tape.length landed)
+    melt: 0,           // 0 ... MELT, only once it has landed
+    twin: null,        // its other half, for a linked pair
+  };
+}
+function setTape(ic, tape) {
+  ic.tape = tape; ic.cum = [0];
+  for (let i = 0; i < tape.length; i++) ic.cum.push(ic.cum[i] + tape[i]);
+}
+// The fall an icicle would make from where it hangs, with nothing but rock in the way (used for twins).
+function fallTape(L, ic) {
+  const C = CONFIG, b = { x: ic.x, y: ic.y, w: ic.w, h: ic.h }, tape = [];
+  for (let vy = 0, i = 0; i < 900; i++) {
+    vy = Math.min(vy + C.GRAVITY * C.DT, C.MAX_FALL);
+    const m = moveBody(L, b, 0, vy * C.DT, true);
+    tape.push(m.dy);
+    if (m.hitY > 0) break;
+  }
+  return tape;
+}
+function icicleNear(g, ic) {
+  const T = CONFIG.TILE, L = g.level, p = g.player;
+  if (Math.abs(p.x + p.w / 2 - (ic.x + ic.w / 2)) >= ICICLE_NEAR * T) return false;
+  if (p.y + p.h <= ic.y + ic.h) return false;                       // you have to be below it
+  const c = Math.floor((ic.x + ic.w / 2) / T);                      // and nothing solid in between
+  for (let r = Math.floor((ic.y + ic.h + EPS) / T), r1 = Math.floor((p.y + EPS) / T); r <= r1; r++) if (L.solid(c, r)) return false;
+  return true;
+}
+function touchesPlayer(g, q) {
+  const p = g.player;
+  return p.x + EPS < q.x + q.w && p.x + p.w - EPS > q.x && p.y + EPS < q.y + q.h && p.y + p.h - EPS > q.y;
+}
+// Starts a fall. From hanging it makes a fresh tape. From rest (its support went) it carries on the old one.
+function dropIcicle(g, ic) {
+  const more = ic.state === 'rest' && !!ic.tape;
+  ic.rec = more ? ic.tape.slice() : []; ic.recSmash = more ? ic.smash.slice() : [];
+  ic.state = 'fall'; ic.vy = 0;
+  g.events.push({ type: 'iceFall', x: ic.x + ic.w / 2, y: ic.y });
+}
+function stepIcicles(g) {
+  const C = CONFIG, T = C.TILE, L = g.level;
+  for (const q of L.boxes) { q.px = q.x; q.py = q.y; }
+  for (const ic of g.icicles) {
+    const c = Math.floor((ic.x + ic.w / 2) / T);
+    if (ic.state === 'hang') {
+      const near = icicleNear(g, ic);
+      if (near && !ic.near) { ic.state = 'shake'; ic.t = ICICLE_SHAKE; g.events.push({ type: 'iceShake', x: ic.x + ic.w / 2, y: ic.y + ic.h }); }
+      ic.near = near;
+    } else if (ic.state === 'shake') {
+      if (--ic.t <= 0) dropIcicle(g, ic);
+    } else if (ic.state === 'rest') {
+      if (!onGround(L, ic)) dropIcicle(g, ic);                       // whatever held it up has gone
+    } else if (ic.state === 'fall') {
+      ic.vy = Math.min(ic.vy + C.GRAVITY * C.DT, C.MAX_FALL);
+      const m = moveBody(L, ic, 0, ic.vy * C.DT, true);
+      ic.rec.push(m.dy);
+      if (touchesPlayer(g, ic)) g.hit = 'Icicle';
+      if (m.hitY > 0) {
+        const r = Math.round((ic.y + ic.h) / T);
+        if (r >= 0 && r < L.H && L.ice[r][c] === 2 && Math.abs(ic.y + ic.h - r * T) < 0.01) {
+          let c0 = c, c1 = c;                                        // cracked ice goes as one sheet
+          while (c0 > 0 && L.ice[r][c0 - 1] === 2) c0--;
+          while (c1 < L.W - 1 && L.ice[r][c1 + 1] === 2) c1++;
+          const cells = [];
+          for (let cc = c0; cc <= c1; cc++) {
+            L.grid[r][cc] = 0; L.ice[r][cc] = 0; cells.push([cc, r]);
+            g.events.push({ type: 'iceSmash', x: (cc + 0.5) * T, y: (r + 0.5) * T });
+          }
+          ic.recSmash.push({ k: ic.rec.length, cells });
+          ic.vy *= 0.5;                                              // through it, and on down
+        } else {
+          if (ic.rec.length) { setTape(ic, ic.rec); ic.smash = ic.recSmash; }
+          ic.rec = ic.recSmash = null;
+          ic.at = ic.tape ? ic.tape.length : 0;
+          g.events.push({ type: 'iceLand', x: ic.x + ic.w / 2, y: ic.y + ic.h, speed: ic.vy });
+          ic.state = 'rest'; ic.vy = 0;
+        }
+      }
+    }
+  }
+}
+
+/* ---- the time slider ---- */
+// What the slider for this thing looks like: how long it is, where it is now, and the notches on it.
+function timeline(o) {
+  if (o.kind === 'icicle') {
+    const n = o.tape ? o.tape.length : 0;
+    const marks = [{ at: 0, name: 'hanging' }];
+    for (const ev of o.smash) marks.push({ at: ev.k, name: 'ice breaks' });
+    marks.push({ at: n, name: 'landed' });
+    if (!o.twin) marks.push({ at: n + MELT, name: 'melted' });
+    return { span: n + (o.twin ? 0 : MELT), at: o.at + o.melt, marks, meltFrom: o.twin ? -1 : n, name: o.twin ? 'TWIN ICICLE' : 'ICICLE' };
+  }
+  if (o.kind === 'block') return { span: MELT, at: o.at, marks: [{ at: 0, name: 'frozen' }, { at: MELT, name: 'melted' }], meltFrom: 0, name: 'ICE BLOCK' };
+  if (o.kind === 'pool') return { span: POOL_N, at: o.at, marks: [{ at: 0, name: 'ice' }, { at: POOL_SOLID, name: 'thaws' }, { at: POOL_N, name: 'water' }], meltFrom: -1, name: 'POOL' };
+  if (o.kind === 'ball') return { span: BALL_N, at: o.at, marks: [{ at: 0, name: 'set off' }, { at: BALL_N, name: 'stopped' }], meltFrom: -1, name: 'SNOWBALL' };
+  return { span: DRIP_N, at: o.at, marks: [{ at: 0, name: 'drip' }, { at: DRIP_N, name: 'icicle' }], meltFrom: -1, name: 'DRIP' };
+}
+// Is this rectangle clear of rock, of other boxes and (unless they are being carried) of the player?
+function freeFor(g, o, x, y, w, h, carried) {
+  if (w <= EPS || h <= EPS) return true;
+  if (overlapsTiles(g.level, x, y, w, h) || hitBox(g.level, x, y, w, h, o)) return false;
+  return carried || !touchesPlayer(g, { x, y, w, h });
+}
+// Puts a box somewhere new, and whoever stands on it. False, with nothing changed, if something is in the way.
+function place(g, o, x, y, w, h) {
+  const L = g.level, p = g.player, rides = !!g.scrub && g.scrub.rider === o;
+  if (!freeFor(g, o, x, y, w, h, rides)) return false;
+  if (rides) {
+    const nx = clamp(p.x + (x + w / 2) - (o.x + o.w / 2), x - p.w / 2, x + w - p.w / 2);   // stay over it as it moves
+    const ny = y - p.h;
+    if (overlapsTiles(L, nx, ny, p.w, p.h) || hitBox(L, nx, ny, p.w, p.h, o)) return false;   // squeezed against something
+    p.x = nx; p.y = ny;
+  }
+  o.x = x; o.y = y; o.w = w; o.h = h;
+  return true;
+}
+function stepIcicle(g, ic, dir, linked) {
+  const T = CONFIG.TILE, L = g.level, p = g.player, n = ic.tape.length;
+  const s = ic.at + ic.melt + dir;
+  if (s < 0 || s > n + (ic.twin ? 0 : MELT)) return false;
+  const at = Math.min(s, n), melt = s - at;
+  const mend = [], smash = [];                       // cracked ice is broken while the icicle is past it
+  for (const ev of ic.smash) if ((ic.at > ev.k) !== (at > ev.k)) (at > ev.k ? smash : mend).push(ev);
+  for (const ev of mend) for (const [c, r] of ev.cells) if (!freeFor(g, ic, c * T, r * T, T, T, false)) return false;
+  const setCells = (ev, on) => { for (const [c, r] of ev.cells) { L.grid[r][c] = on ? 1 : 0; L.ice[r][c] = on ? 2 : 0; } };
+  const old = { y: ic.y, h: ic.h, at: ic.at, melt: ic.melt, x: p.x, py: p.y };
+  for (const ev of smash) setCells(ev, false);
+  const h = ic.H * (1 - melt / MELT);
+  if (!place(g, ic, ic.x, ic.home + ic.cum[at] + ic.H - h, ic.w, h)) { for (const ev of smash) setCells(ev, true); return false; }
+  for (const ev of mend) setCells(ev, true);
+  ic.at = at; ic.melt = melt;
+  if (ic.twin && !linked) {                          // the other half moves the other way, just as far (in proportion)
+    const tw = ic.twin, m = tw.tape.length, far = (1 - ic.cum[at] / ic.cum[n]) * tw.cum[m];
+    let j = 0;
+    for (let i = 1; i <= m; i++) if (Math.abs(tw.cum[i] - far) < Math.abs(tw.cum[j] - far)) j = i;
+    const was = { at: tw.at, y: tw.y };
+    while (tw.at !== j) {
+      if (stepIcicle(g, tw, j > tw.at ? 1 : -1, true)) continue;
+      tw.at = was.at; tw.y = was.y;                  // it is stuck, so neither moves
+      ic.y = old.y; ic.h = old.h; ic.at = old.at; ic.melt = old.melt; p.x = old.x; p.y = old.py;
+      return false;
+    }
+  }
+  return true;
+}
+function ballRect(o, at) {
+  const f = at / BALL_N, s = BALL_SMALL + (BALL_BIG - BALL_SMALL) * f;
+  return { x: o.cx0 + (o.cx1 - o.cx0) * f - s / 2, y: o.floor - s, s };
+}
+// Moves a thing one tick along its timeline. False if it is at the end, or something is in the way.
+function stepTime(g, o, dir) {
+  const T = CONFIG.TILE, L = g.level;
+  if (o.kind === 'icicle') return stepIcicle(g, o, dir, false);
+  const s = o.at + dir;
+  if (s < 0 || s > timeline(o).span) return false;
+  if (o.kind === 'block') {
+    const h = o.h0 * (1 - s / MELT);
+    if (!place(g, o, o.x, o.y0 + o.h0 - h, o.w, h)) return false;
+  } else if (o.kind === 'pool') {
+    const was = o.at <= POOL_SOLID, now = s <= POOL_SOLID;
+    if (now && !was) for (const [c, r] of o.cells) if (!freeFor(g, null, c * T, r * T, T, T, false)) return false;
+    if (now !== was) {
+      for (const [c, r] of o.cells) { L.grid[r][c] = now ? 1 : 0; L.ice[r][c] = now ? 1 : 0; }
+      g.events.push({ type: now ? 'freeze' : 'thaw', x: o.x + o.w / 2, y: o.y });
+    }
+  } else if (o.kind === 'ball') {
+    const b = ballRect(o, s);
+    if (!place(g, o, b.x, b.y, b.s, b.s)) return false;
+  } else if (o.kind === 'drip') {
+    if (s >= DRIP_N && !freeFor(g, null, o.x, o.y, T, 2 * T, false)) return false;    // room for a whole icicle?
+  }
+  o.at = s;
+  return true;
+}
+// Meltwater runs to the nearest dry basin, if there is one close enough.
+function meltAway(g, o) {
+  const T = CONFIG.TILE, cx = o.x + o.w / 2, cy = o.y;
+  let pool = null, best = WATER_RUN * T;
+  for (const q of g.pools) {
+    const d = Math.hypot(q.x + q.w / 2 - cx, q.y + q.h / 2 - cy);
+    if (!q.wet && d < best) { pool = q; best = d; }
+  }
+  if (pool) { pool.wet = true; pool.at = POOL_N; }
+  g.events.push({ type: 'melt', x: cx, y: cy, to: pool ? { x: pool.x + pool.w / 2, y: pool.y } : null });
+}
+// Rebuilds the lists of what can be picked and what is solid.
+function refresh(g) {
+  const ics = g.icicles.filter((ic) => ic.state !== 'gone'), blocks = g.blocks.filter((b) => !b.gone);
+  g.objs = ics.concat(blocks, g.pools.filter((q) => q.wet), g.balls, g.drips.filter((d) => !d.done));
+  g.level.boxes = ics.concat(blocks, g.balls);
+}
+// Why this thing cannot be picked right now ('' if it can).
+function cannotBend(g, o) {
+  if (!g.player.grounded) return 'Stand on something first.';
+  if (g.echo) return 'Let the echo finish first.';
+  if (o.kind === 'icicle') {
+    if (o.state === 'fall' || o.state === 'shake') return 'Wait for it to land.';
+    if (!o.tape) return 'It has not fallen yet, so it has no past to wind back.';
+  }
+  return '';
+}
+function openScrub(g, o) {
+  const p = g.player;
+  const rider = g.level.boxes.find((q) => p.x + EPS < q.x + q.w && p.x + p.w - EPS > q.x && Math.abs(p.y + p.h - q.y) < 0.5) || null;
+  p.vx = 0; p.vy = 0;
+  g.scrub = { o, rider, from: timeline(o).at, moved: false, hold: 0, dir: 0, latch: 0, warned: false };
+  g.sel = g.objs.indexOf(o);
+  g.events.push({ type: 'select', on: true });
+}
+// Letting go: the thing stays as it is now.
+function closeScrub(g) {
+  const sc = g.scrub, o = sc.o;
+  g.scrub = null; g.sel = -1;
+  if (sc.moved) g.stats.objects++;
+  if (o.kind === 'icicle' && !o.twin) {
+    if (o.melt >= MELT) { o.state = 'gone'; meltAway(g, o); }
+    else if (o.at >= o.tape.length) o.state = 'rest';
+    else if (o.at === 0) { o.state = 'hang'; o.near = false; }               // back where it hung: stand under it and it falls again
+    else o.state = 'held';                                                    // stopped part way: it stays there
+  } else if (o.kind === 'block' && o.at >= MELT) { o.gone = true; meltAway(g, o); }
+  else if (o.kind === 'drip' && o.at >= DRIP_N) {
+    o.done = true;
+    g.icicles.push(newIcicle(o.c, o.r));
+    g.events.push({ type: 'grown', x: o.x + o.w / 2, y: o.y });
+  }
+  refresh(g);
+  g.events.push({ type: 'select', on: false });
+}
+// F picks the nearest thing (or lets go). A click picks what is under the pointer. next: move on to the next thing nearby.
+function pickObj(g, inp) {
+  const T = CONFIG.TILE, p = g.player, cx = p.x + p.w / 2, cy = p.y + p.h / 2;
+  const dist = (o) => Math.hypot(cx - clamp(cx, o.x, o.x + o.w), cy - clamp(cy, o.y, o.y + o.h));
+  const near = g.objs.filter((o) => dist(o) <= REACH * T).sort((a, b) => dist(a) - dist(b));
+  const cur = g.scrub ? g.scrub.o : null;
+  let tryThese;
+  if (inp.pick) {
+    const hit = near.find((o) => inp.pick.x >= o.x - 8 && inp.pick.x <= o.x + o.w + 8 && inp.pick.y >= o.y - 8 && inp.pick.y <= o.y + o.h + 8) || null;
+    if (hit === cur) return;
+    tryThese = hit ? [hit] : [];
+  } else if (inp.next) {
+    const i = near.indexOf(cur);
+    tryThese = near.slice(i + 1).concat(near.slice(0, Math.max(i, 0)));
+    if (!tryThese.some((o) => !cannotBend(g, o))) return;            // nothing else to move on to
+  } else {
+    if (cur) { closeScrub(g); return; }
+    if (!near.length) return;
+    tryThese = near;
+  }
+  if (cur) closeScrub(g);
+  let why = '';
+  for (const o of tryThese) {
+    if (g.objs.indexOf(o) < 0) continue;                             // letting go of the last one may have removed it
+    const no = cannotBend(g, o);
+    if (!no) { openScrub(g, o); return; }
+    why = why || no;
+  }
+  if (why) { say(g, why); g.events.push({ type: 'deny' }); }
+}
+// One tick with the slider open. The world stands still, only the picked thing moves.
+function stepScrub(g, inp) {
+  const sc = g.scrub, o = sc.o, p = g.player;
+  p.px = p.x; p.py = p.y;
+  for (const q of g.level.boxes) { q.px = q.x; q.py = q.y; }
+  if (inp.pick || inp.select) { pickObj(g, inp); return; }
+  if (inp.jumpPressed) { pickObj(g, { next: true }); return; }
+  const tl = timeline(o), now = tl.at, dir = (inp.right ? 1 : 0) - (inp.left ? 1 : 0);
+  let goal = null, most = 1;
+  if (inp.scrubTo != null) { goal = Math.round(clamp(inp.scrubTo, 0, 1) * tl.span); most = 6; }
+  else if (inp.rev || inp.fwd) {                                     // Q / E: jump to the notch before / after
+    const stops = tl.marks.map((m) => m.at).sort((a, b) => a - b);
+    goal = inp.fwd ? stops.find((s) => s > now) : stops.reverse().find((s) => s < now);
+    most = 9999;
+  } else if (dir === 0) { sc.hold = 0; sc.latch = 0; sc.warned = false; }
+  else if (dir !== sc.latch) {                                       // a tap is one tick, holding repeats
+    if (dir !== sc.dir) sc.hold = 0;
+    sc.dir = dir;
+    const held = sc.hold++;
+    if (held === 0 || (held >= 14 && held % 2 === 0)) goal = now + dir;
+  }
+  if (goal == null) return;
+  goal = clamp(goal, 0, tl.span);
+  if (goal === now) return;
+  const d = goal > now ? 1 : -1;
+  let moved = 0;
+  while (timeline(o).at !== goal && moved < most) {
+    if (!stepTime(g, o, d)) {
+      if (!moved && !sc.warned) { sc.warned = true; say(g, 'Something is in the way.'); g.events.push({ type: 'deny' }); }
+      break;
+    }
+    moved++; sc.warned = false;
+    if (dir !== 0 && tl.meltFrom > 0 && timeline(o).at === tl.meltFrom) { sc.latch = dir; break; }   // holding stops at "landed": let go and press again to melt
+  }
+  if (moved) { sc.moved = true; g.events.push({ type: 'scrub', at: timeline(o).at, span: tl.span, dir: d }); }
+}
+// Deep water: are you in it?
+function inWater(g) {
+  const T = CONFIG.TILE, p = g.player;
+  for (const q of g.pools) {
+    if (!q.wet || q.at <= POOL_SOLID) continue;
+    for (const [c, r] of q.cells) if (p.x + EPS < (c + 1) * T && p.x + p.w - EPS > c * T && p.y + p.h > r * T + 8 && p.y < (r + 1) * T) return true;
+  }
+  return false;
+}
+function onIce(level, b) {
+  const T = CONFIG.TILE, c = Math.floor((b.x + b.w / 2) / T), r = Math.floor((b.y + b.h + 1) / T);
+  return r >= 0 && r < level.H && c >= 0 && c < level.W && level.ice[r][c] === 1;
+}
+
 /* ---- one tick of the player ---- */
 function stepPlayer(g, inp) {
   const C = CONFIG, dt = C.DT, L = g.level, p = g.player;
-  p.px = p.x; p.py = p.y;
   const wasGrounded = p.grounded;
+  const slick = wasGrounded && onIce(L, p);
 
   // Left / right is always live, so you can lean while an echo carries you.
   const dir = (inp.right ? 1 : 0) - (inp.left ? 1 : 0);
   if (dir !== 0) {
     p.facing = dir;
-    p.vx = approach(p.vx, dir * C.RUN_SPEED, (wasGrounded ? C.GROUND_ACCEL : C.AIR_ACCEL) * dt);
+    p.vx = approach(p.vx, dir * C.RUN_SPEED, (!wasGrounded ? C.AIR_ACCEL : slick ? C.ICE_ACCEL : C.GROUND_ACCEL) * dt);
   } else {
-    p.vx = approach(p.vx, 0, (wasGrounded ? C.GROUND_FRICTION : C.AIR_FRICTION) * dt);
+    p.vx = approach(p.vx, 0, (!wasGrounded ? C.AIR_FRICTION : slick ? C.ICE_FRICTION : C.GROUND_FRICTION) * dt);
   }
   p.coyote = wasGrounded ? C.COYOTE : Math.max(0, p.coyote - dt);
   p.jumpBuf = inp.jumpPressed ? C.JUMP_BUFFER : Math.max(0, p.jumpBuf - dt);
@@ -417,6 +1253,8 @@ function stepPlayer(g, inp) {
     p.coyote = 0; p.jumping = false;
     dx = f.dx + p.vx * dt * C.ECHO_STEER;
     dy = f.dy;
+    // Levels with pinned: true: while the tape is pushing you up into a ceiling you cannot slide along it.
+    if (L.def.pinned && f.dy < 0 && overlapsSolid(L, p.x, p.y + f.dy, p.w, p.h)) dx = f.dx;
     yFirst = !!f.yf;
   } else {
     // Normal physics, plus the echo's walking if this is a walking frame.
@@ -474,11 +1312,12 @@ function aimCamera(g) {
   const mBot = cam.wide ? C.VIEW_H * 0.45 : C.VIEW_H * 0.25;
   if (cx < cam.tx + mx) cam.tx = cx - mx;
   else if (cx > cam.tx + C.VIEW_W - mx) cam.tx = cx - (C.VIEW_W - mx);
-  if (L.pxH <= C.VIEW_H && !cam.wide && p.grounded) cam.ty = L.pxH - C.VIEW_H;   // whole level fits: rest on the full view
+  // Whole level fits, or you are standing near the bottom of a taller one: rest on the lowest view.
+  if (!cam.wide && p.grounded && (L.camBottom <= C.VIEW_H || cy > L.camBottom - C.VIEW_H * 0.55)) cam.ty = L.camBottom - C.VIEW_H;
   else if (cy < cam.ty + mTop) cam.ty = cy - mTop;
   else if (cy > cam.ty + C.VIEW_H - mBot) cam.ty = cy - (C.VIEW_H - mBot);
   cam.tx = clamp(cam.tx, 0, Math.max(0, L.pxW - C.VIEW_W));
-  cam.ty = Math.min(cam.ty, L.pxH - C.VIEW_H);       // no upper limit: the sky is open
+  cam.ty = Math.min(cam.ty, L.camBottom - C.VIEW_H); // no upper limit: the sky is open
 }
 
 function touchingFlag(g) {
@@ -486,21 +1325,139 @@ function touchingFlag(g) {
   return p.x < f.x + f.w && p.x + p.w > f.x && p.y < f.y + f.h && p.y + p.h > f.y;
 }
 
+// Spikes fill the lower part of their tile, so brushing the air above the tips is safe.
+const SPIKE_TOP = 0.4;
+function touchingSpikes(g) {
+  const T = CONFIG.TILE, L = g.level, p = g.player;
+  const c0 = Math.max(0, Math.floor((p.x + EPS) / T)), c1 = Math.min(L.W - 1, Math.floor((p.x + p.w - EPS) / T));
+  const r0 = Math.max(0, Math.floor((p.y + EPS) / T)), r1 = Math.min(L.H - 1, Math.floor((p.y + p.h - EPS) / T));
+  for (let r = r0; r <= r1; r++) for (let c = c0; c <= c1; c++) {
+    if (L.spikes[r][c] && p.y + p.h > (r + SPIKE_TOP) * T) return true;
+  }
+  return false;
+}
+
+/* ---- moving hazards ----
+   Fireballs patrol in a straight line and turn round at rock or the edge of the map.
+   Missiles: on a level with  missiles: { after: 30 }  (seconds), once that long has
+   passed a homing missile launches every few seconds. They fly through rock, turn
+   slowly and burn out, so you can outrun or side-step them. Dying resets the clock. */
+const FIRE_R = 9;
+function stepHazards(g) {
+  const T = CONFIG.TILE, L = g.level, dt = CONFIG.DT;
+  const wall = (x, y) => { const r = Math.floor(y / T); return r < 0 || L.solid(Math.floor(x / T), r); };
+  for (const f of g.fireballs) {
+    if (f.vx) { if (wall(f.x + f.vx + Math.sign(f.vx) * FIRE_R, f.y)) f.vx = -f.vx; else f.x += f.vx; }
+    if (f.vy) { if (wall(f.x, f.y + f.vy + Math.sign(f.vy) * FIRE_R)) f.vy = -f.vy; else f.y += f.vy; }
+  }
+  const M = L.def.missiles;
+  if (!M) return;
+  const after = Math.round((M.after || 30) / dt), every = Math.round((M.every || 5) / dt), life = Math.round((M.life || 9) / dt);
+  const speed = (M.speed || 130) * dt, turn = (M.turn || 2.4) * dt;
+  const p = g.player, px = p.x + p.w / 2, py = p.y + p.h / 2;
+  if (g.tick >= after && (g.tick - after) % every === 0) {
+    let from = null;                             // the corner of the map farthest from the player
+    for (const cx of [0, L.pxW]) for (const cy of [0, L.pxH]) {
+      const d = Math.hypot(cx - px, cy - py);
+      if (!from || d > from.d) from = { x: cx, y: cy, d };
+    }
+    g.missiles.push({ x: from.x, y: from.y, a: Math.atan2(py - from.y, px - from.x), age: 0 });
+    g.events.push({ type: 'missile' });
+  }
+  for (const m of g.missiles) {
+    let d = Math.atan2(py - m.y, px - m.x) - m.a;
+    d = Math.atan2(Math.sin(d), Math.cos(d));    // shortest way round
+    m.a += clamp(d, -turn, turn);
+    m.x += Math.cos(m.a) * speed; m.y += Math.sin(m.a) * speed; m.age++;
+  }
+  if (g.missiles.some((m) => m.age >= life)) g.missiles = g.missiles.filter((m) => m.age < life);
+}
+// What, if anything, just killed the player.
+function hazardHit(g) {
+  if (g.hit) return g.hit;
+  if (touchingSpikes(g)) return 'Spikes';
+  if (inWater(g)) return 'Icy water';
+  const p = g.player;
+  const near = (x, y, r) => Math.hypot(x - clamp(x, p.x, p.x + p.w), y - clamp(y, p.y, p.y + p.h)) < r;
+  for (const f of g.fireballs) if (near(f.x, f.y, FIRE_R - 2)) return 'Burnt';
+  for (const m of g.missiles) if (near(m.x, m.y, 6)) return 'Missile';
+  return '';
+}
+// Seconds until the first missile, 0 once they are flying, null on levels without them.
+function missileCountdown(g) {
+  const M = g.level.def.missiles;
+  return M ? Math.max(0, (M.after || 30) - g.tick * CONFIG.DT) : null;
+}
+
+// Back to the last checkpoint (or the start) with the level as it was built. The tape and the counts survive.
+function sendBack(g, why) {
+  const at = { x: g.player.x + g.player.w / 2, y: g.player.y + g.player.h }, tape = g.tape, stats = g.stats, cp = g.checkpoint, tick = g.tick;
+  resetLevel(g);
+  g.tape = tape; g.stats = stats;
+  if (cp) {                                   // back to the last checkpoint instead of the very start
+    const T = CONFIG.TILE, q = g.player;
+    q.x = q.px = cp.c * T + (T - q.w) / 2; q.y = q.py = (cp.r + 1) * T - q.h;
+    q.grounded = onGround(g.level, q);
+    g.checkpoint = cp;
+    g.tick = tick;                             // the clear time covers the whole attempt
+    aimCamera(g);
+    g.cam.x = g.cam.px = g.cam.tx; g.cam.y = g.cam.py = g.cam.ty;
+  }
+  if (why) {
+    g.events.push({ type: 'die', x: at.x, y: at.y, by: why });
+    say(g, why + '. Back to the ' + (cp ? 'checkpoint' : 'start') + (tape ? ', tape kept.' : '.'));
+  } else say(g, 'Back to the checkpoint. Press T again for the very start.');
+}
+
 /* ---- one tick of the whole game ---- */
 function stepGame(g, inp) {
   g.events.length = 0;
-  if (inp.restart) { resetLevel(g); return; }
+  if (inp.restart) {
+    // Levels with softRestart: T goes back to the checkpoint first (melted ice comes back). T again there restarts.
+    const cp = g.checkpoint, q = g.player;
+    const there = cp && Math.floor((q.x + q.w / 2) / CONFIG.TILE) === cp.c && g.tick - (g.sentAt || 0) < 90;
+    if (g.level.def.softRestart && cp && !g.won && !there) { sendBack(g, ''); g.sentAt = g.tick; }
+    else resetLevel(g);
+    return;
+  }
+  if (g.scrub) {                               // the time slider is open: the world waits
+    stepScrub(g, inp);
+    const cam = g.cam;
+    cam.px = cam.x; cam.py = cam.y;
+    aimCamera(g);
+    cam.x += (cam.tx - cam.x) * 0.16; cam.y += (cam.ty - cam.y) * 0.2;
+    return;
+  }
   g.tick++;
   if (g.note && --g.note.ttl <= 0) g.note = null;
 
+  g.hit = '';
   if (!g.won) {
+    if (inp.pick || inp.select) { pickObj(g, inp); if (g.scrub) return; }
     if (inp.rec) toggleRecording(g);
     if (inp.fwd || inp.rev) {
       if (g.echo) endEcho(g, 'cancel');
       else startEcho(g, inp.rev ? 'reverse' : 'forward');
     }
   }
+  g.player.px = g.player.x; g.player.py = g.player.y;
+  stepIcicles(g);
   stepPlayer(g, g.won ? NO_INPUT : inp);
+
+  if (!g.won) stepHazards(g);
+  const hit = g.won ? '' : hazardHit(g);
+  if (hit) { sendBack(g, hit); return; }
+
+  // Standing on a checkpoint tile remembers it.
+  const cps = g.level.def.checkpoints;
+  if (cps && !g.won && g.player.grounded && !g.echo) {
+    const T = CONFIG.TILE, q = g.player;
+    const c = Math.floor((q.x + q.w / 2) / T), r = Math.floor((q.y + q.h - 1) / T);
+    for (const cp of cps) if (cp[0] === c && cp[1] === r && !(g.checkpoint && g.checkpoint.c === c && g.checkpoint.r === r)) {
+      g.checkpoint = { c, r };
+      g.events.push({ type: 'checkpoint' });
+    }
+  }
 
   if (!g.won && touchingFlag(g)) {
     g.won = true; g.clearTicks = g.tick;
@@ -516,7 +1473,91 @@ function stepGame(g, inp) {
   cam.y += (cam.ty - cam.y) * 0.2;
 }
 
-const API = { CONFIG, MAX_FRAMES, LEVELS, TapeOps, parseLevel, moveBody, onGround, overlapsSolid, createGame, resetLevel, stepGame, previewEcho, makeTape };
+/* ---- ice sprites ----
+   Small SVG pictures, one tile is 30 x 30. The game draws these, and
+   tools/export-sprites.js saves the same pictures to assets/ice/ as files.  */
+const svg = (w, h, body) => '<svg xmlns="http://www.w3.org/2000/svg" width="' + w + '" height="' + h + '" viewBox="0 0 ' + w + ' ' + h + '">' + body + '</svg>';
+const ICE_ART = {
+  // 30 x 60: hangs from rock, flat side up. The flat top is what you stand on.
+  icicle: svg(30, 60,
+    '<path fill="#0a2240" d="M0 0h30v27l-7 20-4 13h-8l-4-13-7-20z"/>' +
+    '<path fill="#86d0f2" d="M2 2h26v24l-7 20-3 12h-6l-3-12-7-20z"/>' +
+    '<path fill="#bfeaff" d="M2 2h13v56h-3l-3-12-7-20z"/>' +
+    '<path fill="#4a9fd6" d="M22 8h6v18l-7 20-3 12h-1l2-14 3-18z"/>' +
+    '<path fill="#eaf9ff" d="M2 2h26v5H2z"/>' +
+    '<path fill="#fff" opacity=".85" d="M6 11h3v14l-3-6z"/>' +
+    '<path fill="#fff" opacity=".6" d="M11 30h2v10l-2-4z"/>'),
+  // 30 x 30: slippery ice
+  ice: svg(30, 30,
+    '<rect width="30" height="30" fill="#6fc3ec"/>' +
+    '<rect y="22" width="30" height="8" fill="#4a9fd6"/>' +
+    '<rect width="30" height="4" fill="#eaf9ff"/>' +
+    '<path fill="#fff" opacity=".45" d="M3 14l9-7h4L4 17z"/>' +
+    '<path fill="#fff" opacity=".3" d="M14 21l10-8h3L16 23z"/>'),
+  // 30 x 30: cracked ice, a falling icicle goes straight through
+  cracked: svg(30, 30,
+    '<rect width="30" height="30" fill="#a9dcf2"/>' +
+    '<rect y="23" width="30" height="7" fill="#6fb4dc"/>' +
+    '<rect width="30" height="3" fill="#eaf9ff"/>' +
+    '<path fill="none" stroke="#1d5a96" stroke-width="1.7" stroke-linejoin="round" stroke-linecap="round" d="M15 1l-3 8 5 5-4 7 4 4-2 4M17 14l8 3M13 21l-9 2M12 9L5 6"/>'),
+  // 30 x 30: frost spikes, sharp from 12 px down
+  spikes: svg(30, 30,
+    '<path fill="#0a2240" d="M0 30l5-19 5 14 5-17 5 17 5-14 5 19z"/>' +
+    '<path fill="#bfeaff" d="M2 30l3-13 3 13zM11 30l4-17 4 17zM22 30l3-13 3 13z"/>' +
+    '<path fill="#4a9fd6" d="M5 17l3 13H5zM15 13l4 17h-4zM25 17l3 13h-3z"/>'),
+  // 30 x 30: rock with a cap of snow, for the top of a wall or floor
+  snowrock: svg(30, 30,
+    '<rect width="30" height="30" fill="#081629"/>' +
+    '<path fill="#123056" d="M6 16h7v2H6zM18 23h8v2h-8z"/>' +
+    '<path fill="#9fd4ee" d="M0 5h30v4l-5 3-5-3-5 3-5-3-5 3-5-3z"/>' +
+    '<path fill="#eaf9ff" d="M0 0h30v6l-5 3-5-3-5 3-5-3-5 3-5-3z"/>'),
+  // 30 x 30: plain cave rock
+  rock: svg(30, 30,
+    '<rect width="30" height="30" fill="#081629"/>' +
+    '<path fill="#123056" d="M5 8h8v2H5zM17 19h9v2h-9zM8 24h5v2H8z"/>'),
+  // 12 x 12: a bit of broken ice
+  shard: svg(12, 12, '<path fill="#0a2240" d="M6 0l6 7-4 5H3L0 6z"/><path fill="#bfeaff" d="M6 2l4 5-3 3H4L2 6z"/><path fill="#fff" d="M6 2L4 6l2 1z"/>'),
+  // 12 x 12: snowflake
+  snowflake: svg(12, 12, '<path fill="none" stroke="#eaf9ff" stroke-width="1.4" stroke-linecap="round" d="M6 1v10M1.7 3.5l8.6 5M1.7 8.5l8.6-5"/>'),
+  // 30 x 30: a block of ice. Stacks: the sides run straight through, top to bottom.
+  iceblock: svg(30, 30,
+    '<rect width="30" height="30" fill="#0a2240"/>' +
+    '<rect x="2" width="26" height="30" fill="#86d0f2"/>' +
+    '<rect x="2" width="10" height="30" fill="#bfeaff"/>' +
+    '<rect x="22" width="6" height="30" fill="#4a9fd6"/>' +
+    '<path fill="#fff" opacity=".75" d="M5 4h3v11l-3-5z"/>' +
+    '<path fill="#fff" opacity=".4" d="M14 21l6-5h3l-7 7z"/>'),
+  // 30 x 30: deep water. Tiles sideways.
+  water: svg(30, 30,
+    '<rect width="30" height="30" fill="#2f7fc0"/>' +
+    '<path fill="#4a9fd6" d="M0 6c5-3 10-3 15 0s10 3 15 0v8c-5 3-10 3-15 0s-10-3-15 0z"/>' +
+    '<path fill="#86d0f2" opacity=".5" d="M0 21c5-2 10-2 15 0s10 2 15 0v3c-5 2-10 2-15 0s-10-2-15 0z"/>'),
+  // 60 x 60: a snowball, with lumps so you can see it roll
+  snowball: svg(60, 60,
+    '<circle cx="30" cy="30" r="30" fill="#0a2240"/>' +
+    '<circle cx="30" cy="30" r="27.5" fill="#eaf9ff"/>' +
+    '<path fill="#9fd4ee" d="M30 57.5A27.5 27.5 0 0 0 57.5 30c-4 12-14 20-27.5 20S7 44 2.5 30A27.5 27.5 0 0 0 30 57.5z"/>' +
+    '<path fill="#bfe4f5" d="M13 20l6-3 3 5-5 4zM38 11l7 2-1 6-7-2zM41 35l6 3-3 6-6-4zM20 37l5 1v6l-6-1z"/>' +
+    '<circle cx="22" cy="18" r="5" fill="#fff"/>'),
+  // 30 x 30: one drop of water, in the middle of the tile
+  drip: svg(30, 30,
+    '<path fill="#0a2240" d="M15 6c3 5 6 8 6 12a6 6 0 0 1-12 0c0-4 3-7 6-12z"/>' +
+    '<path fill="#86d0f2" d="M15 9c2 4 4 6 4 9a4 4 0 0 1-8 0c0-3 2-5 4-9z"/>' +
+    '<path fill="#fff" d="M13 16h2v4h-2z"/>'),
+  // 30 x 60: one of a linked pair of icicles. Same shape as an icicle, with a violet band and tip.
+  twin: svg(30, 60,
+    '<path fill="#0a2240" d="M0 0h30v27l-7 20-4 13h-8l-4-13-7-20z"/>' +
+    '<path fill="#86d0f2" d="M2 2h26v24l-7 20-3 12h-6l-3-12-7-20z"/>' +
+    '<path fill="#bfeaff" d="M2 2h13v56h-3l-3-12-7-20z"/>' +
+    '<path fill="#4a9fd6" d="M22 8h6v18l-7 20-3 12h-1l2-14 3-18z"/>' +
+    '<path fill="#eaf9ff" d="M2 2h26v5H2z"/>' +
+    '<path fill="#6a4fd0" d="M2 11h26v8H2z"/>' +
+    '<path fill="#b79cff" d="M2 12h26v5H2z"/>' +
+    '<path fill="#fff" d="M15 12l3 2.5-3 2.5-3-2.5z"/>' +
+    '<path fill="#b79cff" d="M11 50h8l-1 8h-6z"/>'),
+};
+
+const API = { CONFIG, MAX_FRAMES, LEVELS, TapeOps, parseLevel, moveBody, onGround, overlapsSolid, touchingSpikes, createGame, resetLevel, stepGame, previewEcho, makeTape, editTape, applyEdit, newEdit, isEdited, EDIT_SPEEDS, stepHazards, hazardHit, missileCountdown, FIRE_R, ICICLE_SHAKE, onIce, ICE_ART, timeline, stepTime, pickObj, MELT, POOL_N, POOL_SOLID, BALL_N, BALL_BIG, BALL_SMALL, DRIP_N, REACH };
 if (typeof module !== 'undefined' && module.exports) module.exports = API;
 
 /* ============================== 6. BROWSER ============================== */
@@ -534,7 +1575,25 @@ function startBrowser() {
     rec: '#ff4d4d', rev: '#ff78d2', fwd: '#6fe9e4', flag: '#ffd23f',
     text: '#f6ead8', dim: 'rgba(246,234,216,0.62)', faint: 'rgba(246,234,216,0.10)',
     panel: 'rgba(16,12,36,0.80)', line: 'rgba(244,201,164,0.24)',
+    glow: '236,146,124', ice: '#9fe8ff',
   };
+  // Levels with  theme: 'ice'  swap in these colours.
+  const PAL_BASE = Object.assign({}, PAL);
+  const PAL_ICE = {
+    skyTop: '#051222', skyMid: '#0e2c50', skyLow: '#2a6788',
+    ridgeFar: '#113058', ridgeNear: '#0b2140',
+    rock: '#081629', rockFace: '#123056', rim: '#eaf9ff', glow: '140,220,255',
+  };
+  const icy = () => game.level.def.theme === 'ice';
+  const ART = {};
+  for (const name in ICE_ART) { ART[name] = new Image(); ART[name].src = 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(ICE_ART[name]); }
+  // Draws a sprite once it has loaded. Returns false if it is not ready, so the caller can draw something plain.
+  function sprite(name, x, y, w, h) {
+    const img = ART[name];
+    if (!img || !img.complete || !img.naturalWidth) return false;
+    ctx.drawImage(img, x, y, w, h);
+    return true;
+  }
   const F = {
     ui: (size, weight) => (weight || 600) + ' ' + size + 'px "Bricolage Grotesque", system-ui, -apple-system, "Segoe UI", sans-serif',
     dot: (size) => '900 ' + size + 'px "Doto", ui-monospace, "SF Mono", Menlo, Consolas, monospace',
@@ -543,50 +1602,259 @@ function startBrowser() {
     Promise.all([document.fonts.load(F.ui(15, 600)), document.fonts.load(F.ui(12, 500)), document.fonts.load(F.ui(11, 700)), document.fonts.load(F.dot(32))]).catch(() => {});
   }
 
-  let game = createGame(0);
+  // index.html?level=2 starts on level 2 (handy for demos and testing).
+  const wanted = parseInt(new URLSearchParams(window.location.search).get('level'), 10);
+  let game = createGame(LEVELS[wanted - 1] ? wanted - 1 : 0);
   let started = false, paused = false;
   let viewScale = 1, clock = 0;
-  const fx = { particles: [], ghosts: [], trail: [], squash: 0, deckA: 1, hintA: 1 };
+  const fx = { particles: [], ghosts: [], trail: [], squash: 0, deckA: 1, hintA: 1, shake: 0 };
   let pScreen = { x: 0, y: 0, w: 0, h: 0 };   // where the player is on screen, so the HUD can get out of the way
 
   /* ---------- input ---------- */
   const KEYS = {
     KeyA: 'left', ArrowLeft: 'left', KeyD: 'right', ArrowRight: 'right',
     Space: 'jump', KeyW: 'jump', ArrowUp: 'jump',
-    KeyR: 'rec', KeyE: 'fwd', KeyQ: 'rev', KeyT: 'restart', KeyM: 'mute', Enter: 'next',
+    KeyR: 'rec', KeyE: 'fwd', KeyQ: 'rev', KeyT: 'restart', KeyM: 'mute', Enter: 'next', KeyL: 'build', KeyF: 'select',
   };
   const down = new Set(), pressed = new Set();
+  let picked = null;        // where the last click landed, in level pixels (picks a thing to bend the time of)
+  const drag = { on: false, frac: null, left: 0 };   // the mouse on the time slider: frac is 0..1 along the track
   const held = (action) => { for (const code of down) if (KEYS[code] === action) return true; return false; };
   function sampleInput() {
+    let scrubTo = null;
+    if (game.scrub && drag.frac != null) {
+      scrubTo = drag.frac;
+      if (!drag.on) {       // after a click on the track, keep going until it gets there (or a key takes over)
+        const tl = timeline(game.scrub.o);
+        if (--drag.left <= 0 || Math.round(drag.frac * tl.span) === tl.at || pressed.size || held('left') || held('right')) { drag.frac = null; scrubTo = null; }
+      }
+    } else { drag.frac = null; drag.on = false; }
     const inp = {
       left: held('left'), right: held('right'), jump: held('jump'),
       jumpPressed: pressed.has('jump'), rec: pressed.has('rec'),
       fwd: pressed.has('fwd'), rev: pressed.has('rev'), restart: pressed.has('restart'),
+      select: pressed.has('select'), pick: picked,
     };
+    if (scrubTo != null) inp.scrubTo = scrubTo;
+    picked = null;
     pressed.clear();
     return inp;
   }
+  // Where the time slider panel sits on screen (it takes the tape deck's place while time is paused).
+  function sliderBox() {
+    const hud = game.level.def.hud || {};
+    const W = 560, H = 56, x = (VW - W) / 2, y = hud.deckY != null ? hud.deckY : 12;
+    return { x, y, W, H, tx: x + 118, tw: W - 118 - 22, ty: y + 21, th: 10 };
+  }
+  // Is this screen point on the slider panel? Returns the fraction along the track if it is on the track row, -1 if on the panel but off the track, null if elsewhere.
+  function sliderAt(q) {
+    if (!game.scrub) return null;
+    const b = sliderBox();
+    if (q.sx < b.x || q.sx > b.x + b.W || q.sy < b.y || q.sy > b.y + b.H) return null;
+    if (q.sx < b.tx - 10) return -1;
+    return clamp((q.sx - b.tx) / b.tw, 0, 1);
+  }
+  /* ---------- motion editor (mode 2) ---------- */
+  const EDIT_KEYS = {
+    Digit1: 'inLeft', Digit2: 'inRight', Digit3: 'outLeft', Digit4: 'outRight',
+    KeyR: 'rotate',
+    KeyW: 'faster', ArrowUp: 'faster', KeyS: 'slower', ArrowDown: 'slower',
+    KeyX: 'reset', Enter: 'done', Escape: 'done',
+  };
+  let editing = false;
+  function closeEditor() { editing = false; down.clear(); pressed.clear(); last = performance.now(); acc = 0; Sfx.play('edit'); }
+  function toggleEditor() {
+    if (editing) { closeEditor(); return; }
+    if (!game.level.def.editor) { say(game, 'No motion editor on this level.'); Sfx.play('deny'); return; }
+    if (!game.tape) { say(game, 'Nothing to edit yet. Press R to record first.'); Sfx.play('deny'); return; }
+    if (game.echo || game.rec || game.won) { Sfx.play('deny'); return; }
+    editing = true; down.clear(); pressed.clear(); Sfx.play('edit');
+  }
+
+  /* ---------- level editor (mode 3) ----------
+     One screen, 32 x 18 tiles. Paint with the mouse, ENTER to play-test, C copies the
+     level as text to paste into LEVELS. The design is kept in this browser.        */
+  const BUILD_W = 32, BUILD_H = 18, BUILD_KEY = 'oos-your-level';
+  const TOOLS = [
+    { ch: '#', name: 'rock' }, { ch: '.', name: 'erase' }, { ch: '^', name: 'spikes' },
+    { ch: 'h', name: 'fire ↔' }, { ch: 'v', name: 'fire ↕' }, { ch: 'P', name: 'start' }, { ch: 'F', name: 'flag' },
+    { ch: 'i', name: 'icicle' }, { ch: 'I', name: 'ice' }, { ch: 'C', name: 'crack' },
+  ];
+  let building = false, testing = false, tool = 0, painting = false, erasing = false, buildMsg = '', hover = null;
+  const hasNext = () => game.levelIndex >= 0 && !!LEVELS[game.levelIndex + 1];
+  function blankBuild() {
+    const rows = [];
+    for (let r = 0; r < BUILD_H; r++) rows.push(new Array(BUILD_W).fill(r >= 15 ? '#' : '.'));
+    rows[14][2] = 'P'; rows[14][29] = 'F';
+    return { rows, editor: false, missiles: false };
+  }
+  function loadBuild() {
+    try {
+      const d = JSON.parse(window.localStorage.getItem(BUILD_KEY));
+      const ok = d && Array.isArray(d.rows) && d.rows.length === BUILD_H && d.rows.every((r) => typeof r === 'string' && r.length === BUILD_W && /^[#.^hvPFiIC]+$/.test(r));
+      const text = ok ? d.rows.join('') : '';
+      if (ok && text.split('P').length === 2 && text.split('F').length === 2) return { rows: d.rows.map((r) => r.split('')), editor: !!d.editor, missiles: !!d.missiles };
+    } catch (err) { /* no saved level, or storage is off */ }
+    return blankBuild();
+  }
+  let build = loadBuild();
+  function buildDef() {
+    const def = { name: 'Your level', map: build.rows.map((r) => r.join('')) };
+    if (build.editor) def.editor = true;
+    if (build.missiles) def.missiles = { after: 30 };
+    if (/[iICjJBuwOod]/.test(def.map.join(''))) def.theme = 'ice';
+    return def;
+  }
+  function refreshBuild() {
+    game = createGame(buildDef()); onEvents(game.events);
+    try { window.localStorage.setItem(BUILD_KEY, JSON.stringify({ rows: build.rows.map((r) => r.join('')), editor: build.editor, missiles: build.missiles })); } catch (err) { /* storage is optional */ }
+  }
+  function openBuilder() { building = true; testing = false; editing = false; painting = false; buildMsg = ''; down.clear(); pressed.clear(); refreshBuild(); }
+  function closeBuilder() { building = false; testing = false; game = createGame(0); onEvents(game.events); last = performance.now(); acc = 0; }
+  function playBuild() { building = false; testing = true; refreshBuild(); last = performance.now(); acc = 0; }
+  function paint(c, r, ch) {
+    if (c < 0 || c >= BUILD_W || r < 0 || r >= BUILD_H) return;
+    const cur = build.rows[r][c];
+    if (cur === ch) return;
+    if (cur === 'P' || cur === 'F') { buildMsg = 'To move the start or the flag, place it somewhere else.'; return; }
+    if (ch === 'P' || ch === 'F') for (const row of build.rows) { const i = row.indexOf(ch); if (i >= 0) row[i] = '.'; }
+    build.rows[r][c] = ch; buildMsg = '';
+    refreshBuild();
+  }
+  function exportBuild() {
+    const text = "  {\n    name: 'Your level',\n" + (build.editor ? '    editor: true,\n' : '') + (build.missiles ? '    missiles: { after: 30 },\n' : '') + (/[iICjJBuwOod]/.test(build.rows.map((r) => r.join('')).join('')) ? "    theme: 'ice',\n" : '') +
+      '    map: [\n' + build.rows.map((r) => "      '" + r.join('') + "',").join('\n') + '\n    ],\n  },';
+    console.log(text);
+    const done = () => { buildMsg = 'Copied. Paste it into LEVELS in index.html, just before the last  ];'; };
+    const fail = () => { buildMsg = 'Could not reach the clipboard. The level text is in the browser console (F12).'; };
+    try { navigator.clipboard.writeText(text).then(done, fail); } catch (err) { fail(); }
+  }
+  const BUILD_KEYS = { Enter: 'play', KeyM: 'missiles', KeyG: 'editor', KeyC: 'copy', KeyN: 'clear', KeyL: 'exit', Escape: 'exit' };
+  function buildKey(code) {
+    const digit = /^Digit([0-9])$/.exec(code);
+    if (digit) { tool = (+digit[1] + 9) % 10; return true; }
+    switch (BUILD_KEYS[code]) {
+      case 'play': playBuild(); return true;
+      case 'missiles': build.missiles = !build.missiles; refreshBuild(); return true;
+      case 'editor': build.editor = !build.editor; refreshBuild(); return true;
+      case 'copy': exportBuild(); return true;
+      case 'clear': build = blankBuild(); buildMsg = 'Cleared.'; refreshBuild(); return true;
+      case 'exit': closeBuilder(); return true;
+    }
+    return false;
+  }
+  // Where the mouse is: screen position in game pixels, and the tile under it.
+  function pointerAt(e) {
+    const box = canvas.getBoundingClientRect();
+    const sx = ((e.clientX - box.left) / box.width) * VW, sy = ((e.clientY - box.top) / box.height) * VH;
+    return { sx, sy, c: Math.floor((sx + game.cam.x) / T), r: Math.floor((sy + game.cam.y) / T) };
+  }
+  const TOOL_W = 78, TOOL_GAP = 4, TOOL_X = 16, TOOL_Y = 12, TOOL_H = 36;
+  function toolUnder(q) {
+    if (q.sy < TOOL_Y || q.sy > TOOL_Y + TOOL_H) return -1;
+    const i = Math.floor((q.sx - TOOL_X) / (TOOL_W + TOOL_GAP));
+    return i >= 0 && i < TOOLS.length && q.sx - TOOL_X - i * (TOOL_W + TOOL_GAP) <= TOOL_W ? i : -1;
+  }
+  function drawBuilder() {
+    ctx.strokeStyle = 'rgba(246,234,216,0.07)'; ctx.lineWidth = 1;
+    ctx.beginPath();
+    for (let c = 1; c < BUILD_W; c++) { ctx.moveTo(c * T + 0.5, 0); ctx.lineTo(c * T + 0.5, VH); }
+    for (let r = 1; r < BUILD_H; r++) { ctx.moveTo(0, r * T + 0.5); ctx.lineTo(VW, r * T + 0.5); }
+    ctx.stroke();
+    // which way each fireball will go
+    ctx.strokeStyle = '#ffe9a8'; ctx.lineWidth = 1.5;
+    for (const f of game.level.fires) {
+      const x = (f.c + 0.5) * T, y = (f.r + 0.5) * T, dx = f.dir === 'h' ? 1 : 0, dy = f.dir === 'v' ? 1 : 0;
+      ctx.beginPath(); ctx.moveTo(x - dx * 26, y - dy * 26); ctx.lineTo(x + dx * 26, y + dy * 26); ctx.stroke();
+    }
+    if (hover && toolUnder(hover) < 0 && hover.c >= 0 && hover.c < BUILD_W && hover.r >= 0 && hover.r < BUILD_H) {
+      ctx.strokeStyle = PAL.flag; ctx.lineWidth = 2; ctx.strokeRect(hover.c * T + 1, hover.r * T + 1, T - 2, T - 2);
+    }
+    TOOLS.forEach((t, i) => {
+      const x = TOOL_X + i * (TOOL_W + TOOL_GAP), on = i === tool;
+      rr(x, TOOL_Y, TOOL_W, TOOL_H, 10); ctx.fillStyle = on ? 'rgba(60,46,20,0.95)' : 'rgba(16,12,36,0.9)'; ctx.fill();
+      ctx.strokeStyle = on ? PAL.flag : PAL.line; ctx.lineWidth = on ? 2 : 1; ctx.stroke();
+      keycap(x + 15, TOOL_Y + TOOL_H / 2, String((i + 1) % 10), on ? PAL.flag : PAL.text, on, 1);
+      ctx.font = F.ui(12, 600); ctx.fillStyle = on ? PAL.flag : PAL.text; ctx.textAlign = 'left'; ctx.textBaseline = 'middle';
+      ctx.fillText(t.name, x + 30, TOOL_Y + TOOL_H / 2 + 0.5);
+    });
+    ctx.textAlign = 'right'; ctx.textBaseline = 'middle'; ctx.font = F.dot(13); ctx.fillStyle = PAL.text;
+    ctx.fillText('LEVEL EDITOR', VW - 14, TOOL_Y + TOOL_H / 2 + 1);
+    const help = 'Click or drag to paint  ·  right-click erases  ·  ENTER play  ·  M missiles ' + (build.missiles ? 'ON' : 'off') +
+      '  ·  G motion editor ' + (build.editor ? 'ON' : 'off') + '  ·  C copy  ·  N clear  ·  L exit';
+    ctx.font = F.ui(12, 600);
+    const hw = ctx.measureText(help).width + 32;
+    rr((VW - hw) / 2, VH - 40, hw, 28, 14); ctx.fillStyle = 'rgba(16,12,36,0.92)'; ctx.fill();
+    ctx.fillStyle = PAL.text; ctx.textAlign = 'center'; ctx.fillText(help, VW / 2, VH - 26 + 0.5);
+    if (buildMsg) {
+      ctx.font = F.ui(13, 600);
+      const mw = ctx.measureText(buildMsg).width + 32;
+      rr((VW - mw) / 2, VH - 78, mw, 28, 14); ctx.fillStyle = 'rgba(16,12,36,0.92)'; ctx.fill();
+      ctx.strokeStyle = PAL.flag; ctx.lineWidth = 1; ctx.stroke();
+      ctx.fillStyle = PAL.flag; ctx.fillText(buildMsg, VW / 2, VH - 64 + 0.5);
+    }
+    ctx.textBaseline = 'alphabetic';
+  }
+
   function begin() {
     Sfx.wake();
     if (!started) { started = true; last = performance.now(); acc = 0; }
     paused = false;
   }
   window.addEventListener('keydown', (e) => {
-    const action = KEYS[e.code];
-    if (!action || e.metaKey || e.ctrlKey || e.altKey) return;
+    if (e.metaKey || e.ctrlKey || e.altKey) return;
+    if (building) { if (buildKey(e.code) || e.code === 'Tab') e.preventDefault(); return; }
+    if (e.code === 'Tab') { e.preventDefault(); if (!e.repeat) { begin(); toggleEditor(); } return; }
+    if (editing) {
+      // Motion editor: the game is paused and the keys cut the tape instead.
+      const act = EDIT_KEYS[e.code];
+      if (!act) return;
+      e.preventDefault();
+      if (act === 'done') { if (!e.repeat) closeEditor(); return; }
+      if (e.repeat && !/^(in|out)/.test(act)) return;        // only the crop keys auto-repeat
+      Sfx.play(editTape(game, act) ? 'edit' : 'deny');
+      return;
+    }
+    const action = KEYS[e.code] || (e.code === 'Escape' && game.scrub ? 'select' : null);   // Esc also lets go of the time slider
+    if (!action) return;
     e.preventDefault();
     if (e.repeat) return;
     const wasWaiting = !started || paused;
     begin();
     if (action === 'mute') { Sfx.toggle(); return; }
-    if (action === 'next') { if (game.won && LEVELS[game.levelIndex + 1]) { game = createGame(game.levelIndex + 1); onEvents(game.events); } return; }
+    if (action === 'build') { openBuilder(); return; }
+    if (action === 'next') { if (game.won && hasNext()) { game = createGame(game.levelIndex + 1); onEvents(game.events); } return; }
     down.add(e.code);
     if (!wasWaiting || action === 'left' || action === 'right') pressed.add(action);
   });
   window.addEventListener('keyup', (e) => { down.delete(e.code); });
-  window.addEventListener('blur', () => { down.clear(); pressed.clear(); if (started) paused = true; });
-  document.addEventListener('visibilitychange', () => { if (document.hidden && started) { down.clear(); paused = true; } });
-  canvas.addEventListener('pointerdown', () => { canvas.focus(); begin(); });
+  window.addEventListener('blur', () => { down.clear(); pressed.clear(); painting = false; drag.on = false; drag.frac = null; if (started && !editing && !building) paused = true; });
+  document.addEventListener('visibilitychange', () => { if (document.hidden && started) { down.clear(); if (!editing && !building) paused = true; } });
+  canvas.addEventListener('pointerdown', (e) => {
+    const playing = started && !paused && !building && !editing;
+    canvas.focus(); begin();
+    if (playing && game.objs.length) {
+      const at = pointerAt(e), f = sliderAt(at);
+      if (f == null) picked = { x: at.sx + game.cam.x, y: at.sy + game.cam.y };
+      else if (f >= 0) {                                   // on the slider track: drag its time, do not pick
+        drag.on = true; drag.frac = f; drag.left = 40;
+        try { canvas.setPointerCapture(e.pointerId); } catch (err) { /* dragging still works over the canvas */ }
+      }
+    }
+    if (!building) return;
+    const q = pointerAt(e), chosen = toolUnder(q);
+    if (chosen >= 0) { tool = chosen; return; }
+    painting = true; erasing = e.button === 2;
+    paint(q.c, q.r, erasing ? '.' : TOOLS[tool].ch);
+  });
+  canvas.addEventListener('pointermove', (e) => {
+    if (drag.on && game.scrub) { const b = sliderBox(); drag.frac = clamp((pointerAt(e).sx - b.tx) / b.tw, 0, 1); drag.left = 40; }
+    if (!building) return;
+    hover = pointerAt(e);
+    if (painting && toolUnder(hover) < 0) paint(hover.c, hover.r, erasing ? '.' : TOOLS[tool].ch);
+  });
+  window.addEventListener('pointerup', () => { painting = false; drag.on = false; });
+  canvas.addEventListener('contextmenu', (e) => { if (building) e.preventDefault(); });
 
   /* ---------- sound: tiny synth, no files ---------- */
   const Sfx = (() => {
@@ -626,6 +1894,20 @@ function startBrowser() {
         case 'rev': tone(150, clamp(a || 0.4, 0.25, 0.9), 'sawtooth', 880, 0.24); break;
         case 'fwd': tone(660, clamp(a || 0.4, 0.25, 0.9), 'sawtooth', 200, 0.2); break;
         case 'deny': tone(110, 0.12, 'square', 90, 0.25); break;
+        case 'die': tone(300, 0.28, 'sawtooth', 55, 0.3); break;
+        case 'edit': tone(540, 0.05, 'square', 720, 0.16); break;
+        case 'missile': tone(980, 0.3, 'sawtooth', 240, 0.16); break;
+        case 'iceShake': tone(1500, 0.04, 'square', 1100, 0.1); tone(1700, 0.04, 'square', 1200, 0.1, 0.09); tone(1400, 0.04, 'square', 1000, 0.1, 0.2); break;
+        case 'iceFall': tone(760, 0.3, 'sine', 170, 0.16); break;
+        case 'iceLand': tone(95, 0.16, 'sine', 45, 0.6); tone(2300, 0.06, 'triangle', 1300, 0.16); break;
+        case 'iceSmash': [2600, 1900, 3100, 1500].forEach((fr, i) => tone(fr, 0.07, 'triangle', fr * 0.5, 0.22, i * 0.03)); break;
+        case 'select': tone(1250, 0.05, 'triangle', 1600, 0.2); break;
+        case 'scrub': tone(420 + 900 * clamp(a || 0, 0, 1), 0.035, 'triangle', null, 0.12); break;     // pitch follows the slider
+        case 'melt': tone(900, 0.12, 'sine', 300, 0.3); tone(700, 0.14, 'sine', 220, 0.26, 0.13); tone(160, 0.2, 'sine', 90, 0.3, 0.26); break;
+        case 'freeze': tone(1700, 0.08, 'triangle', 2600, 0.2); tone(2300, 0.1, 'triangle', 3200, 0.16, 0.07); break;
+        case 'thaw': tone(700, 0.16, 'sine', 330, 0.3); tone(240, 0.14, 'sine', 150, 0.24, 0.1); break;
+        case 'grown': [1200, 1600, 2100].forEach((fr, i) => tone(fr, 0.07, 'triangle', null, 0.2, i * 0.06)); break;
+        case 'checkpoint': tone(660, 0.09, 'triangle', null, 0.3); tone(990, 0.12, 'triangle', null, 0.3, 0.08); break;
         case 'win': [523, 659, 784, 1047].forEach((fr, i) => tone(fr, 0.18, 'triangle', null, 0.45, i * 0.09)); break;
       }
     }
@@ -637,6 +1919,31 @@ function startBrowser() {
   function dust(x, y, n) {
     if (reduced) return;
     for (let i = 0; i < n; i++) fx.particles.push({ x: x + rand(-6, 6), y: y - 1, vx: rand(-70, 70), vy: rand(-90, -20), life: 0.35, max: 0.35, size: rand(2, 3.5), color: PAL.text, g: 260 });
+  }
+  function shards(x, y, n, spread) {
+    if (reduced) return;
+    for (let i = 0; i < n; i++) fx.particles.push({ x: x + rand(-spread, spread), y: y + rand(-4, 4), vx: rand(-150, 150), vy: rand(-260, -40), life: rand(0.35, 0.7), max: 0.7, size: rand(2, 4.5), color: i % 3 ? '#bfeaff' : '#ffffff', g: 700 });
+  }
+  function snowPuff(x, y, n) {
+    if (reduced) return;
+    for (let i = 0; i < n; i++) fx.particles.push({ x: x + rand(-12, 12), y, vx: rand(-20, 20), vy: rand(10, 70), life: rand(0.4, 0.8), max: 0.8, size: rand(1.5, 3), color: '#eaf9ff', g: 160 });
+  }
+  function sparkle(x, y, n, spread) {
+    if (reduced) return;
+    for (let i = 0; i < n; i++) fx.particles.push({ x: x + rand(-spread, spread), y: y + rand(-6, 6), vx: rand(-30, 30), vy: rand(-70, -15), life: rand(0.4, 0.8), max: 0.8, size: rand(1.5, 3), color: i % 2 ? '#eaf9ff' : '#9fe8ff', g: 40 });
+  }
+  function drops(x, y, n, spread) {
+    if (reduced) return;
+    for (let i = 0; i < n; i++) fx.particles.push({ x: x + rand(-spread, spread), y: y + rand(-3, 3), vx: rand(-60, 60), vy: rand(-150, -40), life: rand(0.35, 0.65), max: 0.65, size: rand(2, 3.5), color: i % 3 ? '#86d0f2' : '#bfeaff', g: 620 });
+  }
+  // Meltwater: drops thrown from one place so that they land on another.
+  function trickle(x, y, to, n) {
+    if (reduced) return;
+    const g = 520;
+    for (let i = 0; i < n; i++) {
+      const t = rand(0.55, 1.0), ex = to.x + rand(-14, 14);
+      fx.particles.push({ x: x + rand(-6, 6), y, vx: (ex - x) / t, vy: (to.y - y - 0.5 * g * t * t) / t, life: t, max: t * 3, size: rand(2, 3.5), color: i % 3 ? '#86d0f2' : '#bfeaff', g });
+    }
   }
   function confetti() {
     if (reduced) return;
@@ -660,10 +1967,24 @@ function startBrowser() {
         case 'deny': Sfx.play('deny'); break;
         case 'win': Sfx.play('win'); confetti(); break;
         case 'reset': fx.particles.length = 0; fx.ghosts.length = 0; fx.trail.length = 0; fx.squash = 0; break;
+        case 'die': Sfx.play('die'); dust(e.x, e.y, 14); dust(cx, feet, 14); break;
+        case 'checkpoint': Sfx.play('checkpoint'); break;
+        case 'missile': Sfx.play('missile'); break;
+        case 'iceShake': Sfx.play('iceShake'); snowPuff(e.x, e.y, 6); break;
+        case 'iceFall': Sfx.play('iceFall'); snowPuff(e.x, e.y, 8); break;
+        case 'iceLand': Sfx.play('iceLand'); shards(e.x, e.y, 12, 12); fx.shake = 0.18; break;
+        case 'iceSmash': Sfx.play('iceSmash'); shards(e.x, e.y, 26, 14); fx.shake = 0.25; break;
+        case 'select': Sfx.play('select'); drag.on = false; drag.frac = null; break;
+        case 'scrub': Sfx.play('scrub', e.span ? e.at / e.span : 0); break;
+        case 'melt': Sfx.play('melt'); drops(e.x, e.y, 8, 10); if (e.to) trickle(e.x, e.y, e.to, 14); break;
+        case 'freeze': Sfx.play('freeze'); sparkle(e.x, e.y, 16, 60); break;
+        case 'thaw': Sfx.play('thaw'); drops(e.x, e.y, 12, 60); break;
+        case 'grown': Sfx.play('grown'); sparkle(e.x, e.y + 20, 12, 14); snowPuff(e.x, e.y, 5); break;
       }
     }
   }
   function afterTick() {
+    if (game.scrub) return;                        // time is paused: no trail, no ghosts
     const p = game.player;
     if (game.tick % 2 === 0) {
       if (game.rec && game.rec.frames.length) fx.trail.push({ x: p.x + p.w / 2, y: p.y + p.h / 2, life: 1 });
@@ -672,6 +1993,7 @@ function startBrowser() {
   }
   function updateFx(dt) {
     fx.squash *= Math.exp(-dt * 13);
+    fx.shake = Math.max(0, fx.shake - dt);
     for (const q of fx.particles) { q.vy += q.g * dt; q.x += q.vx * dt; q.y += q.vy * dt; q.life -= dt; }
     fx.particles = fx.particles.filter(q => q.life > 0);
     for (const q of fx.ghosts) q.life -= dt * 2.6;
@@ -722,7 +2044,7 @@ function startBrowser() {
 
     const gy = VH * 1.02 - camY * 0.2;
     const glow = ctx.createRadialGradient(VW * 0.5, gy, 20, VW * 0.5, gy, 460);
-    glow.addColorStop(0, 'rgba(236,146,124,0.34)'); glow.addColorStop(1, 'rgba(236,146,124,0)');
+    glow.addColorStop(0, 'rgba(' + PAL.glow + ',0.34)'); glow.addColorStop(1, 'rgba(' + PAL.glow + ',0)');
     ctx.fillStyle = glow; ctx.fillRect(0, 0, VW, VH);
 
     ctx.fillStyle = '#fff6e6';
@@ -757,6 +2079,7 @@ function startBrowser() {
     const c0 = Math.max(0, Math.floor(camX / T)), c1 = Math.min(L.W - 1, Math.floor((camX + VW) / T));
     const r0 = Math.max(0, Math.floor(camY / T)), r1 = Math.min(L.H - 1, Math.floor((camY + VH) / T));
     ctx.fillStyle = PAL.rock;
+    if (L.camBottom > L.pxH) ctx.fillRect(0, L.pxH, L.pxW, L.camBottom - L.pxH + 1);   // bedrock under the map
     for (let r = r0; r <= r1; r++) {
       let c = c0;
       while (c <= c1) {
@@ -771,6 +2094,10 @@ function startBrowser() {
       for (let c = c0; c <= c1; c++) {
         if (!L.grid[r][c]) continue;
         const x = c * T, y = r * T;
+        if (L.ice[r][c]) {                                            // slippery or cracked ice
+          if (!sprite(L.ice[r][c] === 1 ? 'ice' : 'cracked', x, y, T + 0.5, T + 0.6)) { ctx.fillStyle = L.ice[r][c] === 1 ? '#6fc3ec' : '#a9dcf2'; ctx.fillRect(x, y, T + 0.5, T + 0.6); }
+          continue;
+        }
         if (!L.solid(c - 1, r)) { ctx.fillStyle = PAL.rockFace; ctx.fillRect(x, y, 4, T + 0.6); }
         if (!L.solid(c + 1, r)) { ctx.fillStyle = PAL.rockFace; ctx.fillRect(x + T - 4, y, 4, T + 0.6); }
         const h = hash(c, r);
@@ -781,6 +2108,203 @@ function startBrowser() {
         }
       }
     }
+  }
+
+  function drawSpikes(camX, camY) {
+    const L = game.level;
+    const c0 = Math.max(0, Math.floor(camX / T)), c1 = Math.min(L.W - 1, Math.floor((camX + VW) / T));
+    const r0 = Math.max(0, Math.floor(camY / T)), r1 = Math.min(L.H - 1, Math.floor((camY + VH) / T));
+    for (let r = r0; r <= r1; r++) {
+      for (let c = c0; c <= c1; c++) {
+        if (!L.spikes[r][c]) continue;
+        if (icy() && sprite('spikes', c * T, r * T, T, T + 0.6)) continue;
+        const x = c * T, top = (r + SPIKE_TOP) * T - 2, base = (r + 1) * T;
+        ctx.fillStyle = PAL.rock;
+        ctx.beginPath();
+        for (let i = 0; i < 2; i++) {
+          const sx = x + (i * T) / 2;
+          ctx.moveTo(sx, base + 0.6); ctx.lineTo(sx + T / 4, top); ctx.lineTo(sx + T / 2, base + 0.6);
+        }
+        ctx.closePath(); ctx.fill();
+        ctx.strokeStyle = PAL.rim; ctx.lineWidth = 1.5; ctx.lineJoin = 'round';
+        ctx.beginPath();
+        for (let i = 0; i < 2; i++) {
+          const sx = x + (i * T) / 2;
+          ctx.moveTo(sx + 1, base); ctx.lineTo(sx + T / 4, top); ctx.lineTo(sx + T / 2 - 1, base);
+        }
+        ctx.stroke();
+      }
+    }
+  }
+
+  function drawHazards() {
+    const TAU = Math.PI * 2;
+    for (const f of game.fireballs) {
+      const fl = reduced ? 1 : 0.85 + 0.15 * Math.sin(clock * 22 + f.x * 0.11 + f.y * 0.07);
+      ctx.fillStyle = '#ff7a2f';
+      for (let i = 3; i >= 1; i--) {
+        ctx.globalAlpha = 0.14 * (4 - i);
+        ctx.beginPath(); ctx.arc(f.x - f.vx * i * 2.6, f.y - f.vy * i * 2.6, FIRE_R - i, 0, TAU); ctx.fill();
+      }
+      ctx.globalAlpha = 0.2; ctx.fillStyle = '#ffb347';
+      ctx.beginPath(); ctx.arc(f.x, f.y, FIRE_R * 2.1 * fl, 0, TAU); ctx.fill();
+      ctx.globalAlpha = 1; ctx.fillStyle = '#ff5a1f';
+      ctx.beginPath(); ctx.arc(f.x, f.y, FIRE_R, 0, TAU); ctx.fill();
+      ctx.fillStyle = '#ffe9a8';
+      ctx.beginPath(); ctx.arc(f.x, f.y, FIRE_R * 0.5 * fl, 0, TAU); ctx.fill();
+    }
+    for (const m of game.missiles) {
+      ctx.save();
+      ctx.translate(m.x, m.y); ctx.rotate(m.a);
+      const fl = reduced ? 1 : 0.7 + 0.3 * Math.sin(clock * 40 + m.age);
+      ctx.fillStyle = '#ffb347'; ctx.globalAlpha = 0.85;
+      ctx.beginPath(); ctx.moveTo(-9, -3); ctx.lineTo(-9 - 12 * fl, 0); ctx.lineTo(-9, 3); ctx.closePath(); ctx.fill();
+      ctx.globalAlpha = 1;
+      ctx.fillStyle = PAL.ink; ctx.beginPath(); ctx.moveTo(12, 0); ctx.lineTo(-10, -7); ctx.lineTo(-10, 7); ctx.closePath(); ctx.fill();
+      ctx.fillStyle = PAL.rec; ctx.beginPath(); ctx.moveTo(10, 0); ctx.lineTo(-8, -5); ctx.lineTo(-8, 5); ctx.closePath(); ctx.fill();
+      ctx.fillStyle = PAL.text; ctx.fillRect(-2, -1.5, 5, 3);
+      ctx.restore();
+    }
+  }
+
+  /* ---------- icicles and snow ---------- */
+  function brackets(x, y, w, h) {
+    const pad = 5 + (reduced ? 0 : Math.sin(clock * 6) * 1.5), a = 9;
+    const x0 = x - pad, y0 = y - pad, x1 = x + w + pad, y1 = y + h + pad;
+    ctx.strokeStyle = PAL.ice; ctx.lineWidth = 2.5; ctx.lineCap = 'round'; ctx.lineJoin = 'round';
+    ctx.beginPath();
+    ctx.moveTo(x0, y0 + a); ctx.lineTo(x0, y0); ctx.lineTo(x0 + a, y0);
+    ctx.moveTo(x1 - a, y0); ctx.lineTo(x1, y0); ctx.lineTo(x1, y0 + a);
+    ctx.moveTo(x1, y1 - a); ctx.lineTo(x1, y1); ctx.lineTo(x1 - a, y1);
+    ctx.moveTo(x0 + a, y1); ctx.lineTo(x0, y1); ctx.lineTo(x0, y1 - a);
+    ctx.stroke();
+  }
+  // Icicles, ice blocks, pools, snowballs and drips: everything the time slider works on.
+  function drawThings(alpha) {
+    const p = game.player, sc = game.scrub, picked = sc ? sc.o : null;
+    // pools: water over the basin (frozen ones are ordinary ice tiles)
+    for (const q of game.pools) {
+      if (!q.wet || q.at <= POOL_SOLID) continue;
+      const f = (q.at - POOL_SOLID) / (POOL_N - POOL_SOLID);          // 0 about to freeze ... 1 water
+      for (const [c, r] of q.cells) {
+        ctx.globalAlpha = 0.6 + 0.25 * f;
+        if (!sprite('water', c * T, r * T, T + 0.5, T + 0.5)) { ctx.fillStyle = '#2f7fc0'; ctx.fillRect(c * T, r * T, T + 0.5, T + 0.5); }
+        ctx.globalAlpha = (1 - f) * 0.55;                              // frost creeping in
+        ctx.fillStyle = '#eaf9ff'; ctx.fillRect(c * T, r * T, T + 0.5, T + 0.5);
+        if (r * T === q.y) {                                           // a moving glint on the surface
+          ctx.globalAlpha = 0.8; ctx.fillStyle = '#eaf9ff';
+          const w = reduced ? 0 : Math.sin(clock * 2 + c * 1.3) * 3;
+          ctx.fillRect(c * T + 6 + w, r * T + 1, 12, 2);
+        }
+      }
+      ctx.globalAlpha = 1;
+    }
+    // ice blocks: melt down from the top, with a puddle growing under them
+    for (const o of game.blocks) {
+      if (o.gone || o.h <= 0.5) continue;
+      const y = lerp(o.py, o.y, alpha), bottom = o.y0 + o.h0;
+      if (o.at > 0) { ctx.fillStyle = 'rgba(134,208,242,0.7)'; ctx.beginPath(); ctx.ellipse(o.x + o.w / 2, bottom - 1, o.w * (0.5 + 0.6 * o.at / MELT), 3, 0, 0, Math.PI * 2); ctx.fill(); }
+      ctx.save(); ctx.beginPath(); ctx.rect(o.x, y, o.w, bottom - y); ctx.clip();
+      for (let yy = bottom - T; yy > y - T; yy -= T) if (!sprite('iceblock', o.x, yy, T, T + 0.5)) { ctx.fillStyle = '#86d0f2'; ctx.fillRect(o.x, yy, T, T); }
+      ctx.restore();
+      ctx.fillStyle = '#eaf9ff'; ctx.fillRect(o.x + 2, y, o.w - 4, 3);
+    }
+    // snowballs: turn as they roll
+    for (const o of game.balls) {
+      const x = lerp(o.px, o.x, alpha), y = lerp(o.py, o.y, alpha);
+      ctx.save(); ctx.translate(x + o.w / 2, y + o.h / 2); ctx.rotate(reduced ? 0 : x / 28);
+      if (!sprite('snowball', -o.w / 2, -o.h / 2, o.w, o.h)) { ctx.fillStyle = '#eaf9ff'; ctx.beginPath(); ctx.arc(0, 0, o.w / 2, 0, Math.PI * 2); ctx.fill(); }
+      ctx.restore();
+    }
+    // drips: a stub of icicle that grows, and a drop falling from it
+    for (const o of game.drips) {
+      if (o.done) continue;
+      const f = o.at / DRIP_N, len = 2 * T * f;
+      if (len > 0.5) { ctx.save(); ctx.beginPath(); ctx.rect(o.x, o.y, T, len); ctx.clip(); sprite('icicle', o.x, o.y, T, 2 * T); ctx.restore(); }
+      const t = reduced ? 0.2 : (clock * 0.7) % 1;
+      ctx.globalAlpha = t < 0.5 ? 0.5 + t : 1 - (t - 0.5) * 1.6;
+      sprite('drip', o.x + 7, o.y + len - 4 + (t > 0.5 ? (t - 0.5) * (t - 0.5) * 360 : 0), 16, 16);
+      ctx.globalAlpha = 1;
+    }
+    // icicles
+    game.icicles.forEach((ic, i) => {
+      if (ic.state === 'gone' || ic.h <= 0.5) return;
+      const y = lerp(ic.py, ic.y, alpha);
+      const x = ic.x + (ic.state === 'shake' && !reduced ? Math.sin(clock * 75) * 1.7 : 0);
+      if (ic.twin && game.icicles.indexOf(ic.twin) > i) {             // the thread between twins
+        const tw = ic.twin;
+        ctx.strokeStyle = '#b79cff'; ctx.globalAlpha = 0.55; ctx.lineWidth = 1.5; ctx.setLineDash([3, 5]); ctx.lineDashOffset = reduced ? 0 : -clock * 12;
+        ctx.beginPath(); ctx.moveTo(ic.x + ic.w / 2, y + 15); ctx.lineTo(tw.x + tw.w / 2, lerp(tw.py, tw.y, alpha) + 15); ctx.stroke();
+        ctx.setLineDash([]); ctx.globalAlpha = 1;
+      }
+      if (!sprite(ic.twin ? 'twin' : 'icicle', x, y, ic.w, ic.h)) {
+        ctx.fillStyle = ic.twin ? '#b79cff' : '#86d0f2';
+        ctx.beginPath(); ctx.moveTo(x, y); ctx.lineTo(x + ic.w, y); ctx.lineTo(x + ic.w, y + ic.h * 0.45); ctx.lineTo(x + 19, y + ic.h); ctx.lineTo(x + 11, y + ic.h); ctx.lineTo(x, y + ic.h * 0.45); ctx.closePath(); ctx.fill();
+      }
+      if (ic.state === 'held' && ic !== picked) {                    // stopped in time
+        ctx.strokeStyle = PAL.ice; ctx.globalAlpha = 0.45 + (reduced ? 0 : Math.sin(clock * 3) * 0.15); ctx.lineWidth = 1; ctx.setLineDash([2, 4]);
+        rr(x - 3, y - 3, ic.w + 6, ic.h + 6, 5); ctx.stroke(); ctx.setLineDash([]); ctx.globalAlpha = 1;
+      }
+      if (ic === picked && ic.tape) {                                // the path it took
+        ctx.strokeStyle = PAL.ice; ctx.globalAlpha = 0.5; ctx.lineWidth = 1.5; ctx.setLineDash([4, 4]);
+        ctx.beginPath(); ctx.moveTo(ic.x + ic.w / 2, ic.home); ctx.lineTo(ic.x + ic.w / 2, ic.home + ic.cum[ic.tape.length] + ic.H); ctx.stroke();
+        ctx.setLineDash([]); ctx.globalAlpha = 1;
+      }
+    });
+    if (picked) brackets(lerp(picked.px != null ? picked.px : picked.x, picked.x, alpha), lerp(picked.py != null ? picked.py : picked.y, picked.y, alpha), picked.w, Math.max(picked.h, 4));
+    else if (!game.won && p.grounded) {                               // an F prompt on things close enough to bend
+      const cx = p.x + p.w / 2, cy = p.y + p.h / 2;
+      let best = null, bd = 4.5 * T;
+      for (const o of game.objs) {
+        if (o.kind === 'icicle' && (!o.tape || o.state === 'fall' || o.state === 'shake')) continue;
+        const d = Math.hypot(cx - clamp(cx, o.x, o.x + o.w), cy - clamp(cy, o.y, o.y + o.h));
+        if (d < bd) { best = o; bd = d; }
+      }
+      if (best) keycap(best.kind === 'pool' ? clamp(cx, best.x + 14, best.x + best.w - 14) : best.x + best.w + 14, best.kind === 'pool' ? best.y - 16 : best.y + 12, 'F', PAL.ice, false, 0.9);
+    }
+  }
+  // The time slider: sits where the tape deck is while time is paused.
+  function drawSlider() {
+    const o = game.scrub.o, b = sliderBox(), tl = timeline(o);
+    const X = (at) => b.tx + (b.tw * at) / tl.span, cy = b.ty + b.th / 2;
+    rr(b.x, b.y, b.W, b.H, 12); ctx.fillStyle = PAL.panel; ctx.fill();
+    ctx.strokeStyle = PAL.ice; ctx.lineWidth = 1.5; ctx.stroke();
+    ctx.textAlign = 'left'; ctx.textBaseline = 'alphabetic';
+    ctx.font = F.ui(14, 700); ctx.fillStyle = PAL.ice; ctx.fillText(tl.name, b.x + 14, b.y + 25);
+    ctx.font = F.ui(10, 600); ctx.fillStyle = PAL.dim; ctx.fillText('TIME PAUSED', b.x + 14, b.y + 42);
+    rr(b.tx, b.ty, b.tw, b.th, 5); ctx.fillStyle = PAL.faint; ctx.fill();
+    if (o.kind === 'pool') { rr(b.tx, b.ty, X(POOL_SOLID) - b.tx, b.th, 5); ctx.fillStyle = 'rgba(234,249,255,0.55)'; ctx.fill(); }
+    if (tl.meltFrom >= 0) { rr(X(tl.meltFrom), b.ty, b.tx + b.tw - X(tl.meltFrom), b.th, 5); ctx.fillStyle = 'rgba(255,107,107,0.5)'; ctx.fill(); }
+    if (tl.at > 0) { rr(b.tx, b.ty + 2, Math.max(4, X(tl.at) - b.tx), b.th - 4, 3); ctx.fillStyle = PAL.ice; ctx.globalAlpha = 0.6; ctx.fill(); ctx.globalAlpha = 1; }
+    ctx.font = F.ui(9, 600);
+    let lastX = -999;
+    tl.marks.forEach((m, i) => {
+      const x = X(m.at), hot = tl.meltFrom >= 0 && m.at > tl.meltFrom;
+      ctx.fillStyle = hot ? PAL.rec : PAL.text; ctx.globalAlpha = 0.9;
+      ctx.fillRect(x - 0.5, b.ty - 3, 1, b.th + 6);
+      const label = hot ? 'gone for good' : m.name, w = ctx.measureText(label).width;
+      const lx = clamp(x - w / 2, b.tx - 6, b.tx + b.tw + 6 - w);
+      if (lx > lastX + 6 || i === tl.marks.length - 1) { ctx.textAlign = 'left'; ctx.fillText(label, lx, b.ty + b.th + 14); lastX = lx + w; }
+      ctx.globalAlpha = 1;
+    });
+    ctx.beginPath(); ctx.arc(X(tl.at), cy, 7.5, 0, Math.PI * 2); ctx.fillStyle = '#fff'; ctx.fill();
+    ctx.strokeStyle = tl.meltFrom >= 0 && tl.at > tl.meltFrom ? PAL.rec : PAL.ice; ctx.lineWidth = 2.5; ctx.stroke();
+  }
+  const flakes = (() => {
+    const list = [];
+    for (let i = 0; i < 70; i++) { const h = hash(i, 3 * i + 1); list.push({ x: h % 997, y: (h >>> 10) % 577, v: 14 + (h >>> 20) % 26, sway: 6 + (h >>> 5) % 14, r: 1 + ((h >>> 3) % 3) * 0.6 }); }
+    return list;
+  })();
+  function drawSnow(camX, camY) {
+    ctx.fillStyle = '#eaf9ff';
+    const t = reduced ? 0 : clock;
+    for (const f of flakes) {
+      let x = (f.x + Math.sin(t * 0.7 + f.y) * f.sway - camX * 0.3) % VW; if (x < 0) x += VW;
+      let y = (f.y + t * f.v - camY * 0.3) % VH; if (y < 0) y += VH;
+      ctx.globalAlpha = 0.18 + 0.14 * f.r;
+      ctx.fillRect(x, y, f.r * 1.6, f.r * 1.6);
+    }
+    ctx.globalAlpha = 1;
   }
 
   function drawFlag() {
@@ -878,7 +2402,8 @@ function startBrowser() {
   function ease(cur, covered) { return cur + ((covered ? 0.16 : 1) - cur) * 0.22; }
 
   function drawTapeDeck() {
-    const W = 392, H = 56, x = (VW - W) / 2, y = 12;
+    const hud = game.level.def.hud || {};
+    const W = 392, H = 56, x = (VW - W) / 2, y = hud.deckY != null ? hud.deckY : 12;
     fx.deckA = ease(fx.deckA, behindPlayer(x, y, W, H));
     ctx.globalAlpha = fx.deckA;
     rr(x, y, W, H, 12); ctx.fillStyle = PAL.panel; ctx.fill();
@@ -893,8 +2418,9 @@ function startBrowser() {
       col = game.echo.kind === 'reverse' ? PAL.rev : PAL.fwd;
       sub = ((game.echo.frames.length - game.echo.i) * C.DT).toFixed(1) + ' s left';
     } else if (game.tape) {
-      label = 'TAPE'; col = PAL.text; sub = game.tape.seconds.toFixed(1) + ' s saved';
+      label = 'TAPE'; col = PAL.text; sub = game.tape.seconds.toFixed(1) + ' s saved' + (isEdited(game.tape) ? '  ·  edited' : '');
     }
+    if (game.level.def.noTape) { label = 'FROZEN'; col = PAL.ice; sub = 'F bends time'; }
     ctx.textAlign = 'left'; ctx.textBaseline = 'alphabetic';
     let lx = x + 16;
     if (game.rec) {
@@ -949,7 +2475,8 @@ function startBrowser() {
     const text = note ? note.text : (game.level.def.hint ? game.level.def.hint(game) : '');
     if (!text) return;
     ctx.font = F.ui(15, 600);
-    const w = ctx.measureText(text).width + 34, h = 32, x = (VW - w) / 2, y = 78;
+    const hud = game.level.def.hud || {};
+    const w = ctx.measureText(text).width + 34, h = hud.hintH || 32, x = (VW - w) / 2, y = hud.hintY != null ? hud.hintY : 78;
     fx.hintA = ease(fx.hintA, behindPlayer(x, y, w, h));
     ctx.globalAlpha = fx.hintA;
     rr(x, y, w, h, 16); ctx.fillStyle = PAL.panel; ctx.fill();
@@ -969,6 +2496,14 @@ function startBrowser() {
       { caps: ['Q'], text: 'reverse', color: PAL.rev, alpha: hasTape ? 1 : 0.4 },
       { caps: ['T'], text: 'restart', color: PAL.text, alpha: 0.9 },
     ];
+    if (game.objs.length || game.level.def.noTape) items.splice(5, 0, { caps: ['F'], text: 'bend time', color: PAL.ice, alpha: 1 });
+    if (game.level.def.noTape) items.splice(2, 3);                    // no tape of your own in here
+    if (game.scrub) {
+      items.length = 0;
+      items.push({ caps: ['A', 'D'], text: 'slide time', color: PAL.ice, alpha: 1 }, { caps: ['Q', 'E'], text: 'jump to a notch', color: PAL.text, alpha: 0.9 },
+                 { caps: ['W'], text: 'next thing', color: PAL.text, alpha: 0.9 }, { caps: ['F'], text: 'let go', color: PAL.ice, alpha: 1, filled: true });
+    }
+    if (game.level.def.editor) items.push({ caps: ['TAB'], text: 'edit', color: PAL.flag, alpha: hasTape ? 1 : 0.4 });
     const gapCap = 4, gapText = 7, gapItem = 20;
     let total = 0;
     for (const it of items) {
@@ -997,12 +2532,18 @@ function startBrowser() {
   function drawCorner() {
     ctx.textAlign = 'left'; ctx.textBaseline = 'alphabetic';
     ctx.font = F.ui(12, 700); ctx.fillStyle = PAL.dim;
-    ctx.fillText('LEVEL ' + (game.levelIndex + 1), 20, 30);
+    ctx.fillText(game.levelIndex < 0 ? 'YOUR LEVEL' : 'LEVEL ' + (game.levelIndex + 1), 20, 30);
     ctx.font = F.ui(15, 600); ctx.fillStyle = PAL.text;
     ctx.fillText(game.level.name, 20, 50);
     ctx.textAlign = 'right';
     ctx.font = F.ui(12, 500); ctx.fillStyle = PAL.dim;
     ctx.fillText(Sfx.isMuted() ? 'M  sound off' : 'M  sound on', VW - 20, 30);
+    ctx.fillText(testing ? 'L  back to building' : 'L  level editor', VW - 20, 48);
+    const mc = missileCountdown(game);
+    if (mc !== null && !game.won) {
+      ctx.font = F.ui(12, 700); ctx.fillStyle = mc <= 10 ? PAL.rec : PAL.dim;
+      ctx.fillText(mc > 0 ? 'Missiles in ' + Math.ceil(mc) + ' s' : 'MISSILES LIVE', VW - 20, 66);
+    }
   }
 
   function drawCard(title, lines, button) {
@@ -1026,6 +2567,104 @@ function startBrowser() {
       ctx.fillStyle = PAL.ink; ctx.textBaseline = 'middle';
       ctx.fillText(button, VW / 2, by + bh / 2 + 1);
     }
+  }
+
+  /* ---------- motion editor screen ---------- */
+  function chip(x, y, w, label, value, on) {
+    rr(x, y, w, 38, 10); ctx.fillStyle = on ? 'rgba(255,210,63,0.16)' : PAL.faint; ctx.fill();
+    ctx.strokeStyle = on ? PAL.flag : PAL.line; ctx.lineWidth = 1; ctx.stroke();
+    ctx.textAlign = 'left'; ctx.textBaseline = 'alphabetic';
+    ctx.font = F.ui(10, 700); ctx.fillStyle = PAL.dim; ctx.fillText(label, x + 12, y + 15);
+    ctx.font = F.ui(15, 700); ctx.fillStyle = on ? PAL.flag : PAL.text; ctx.fillText(value, x + 12, y + 31);
+  }
+  function drawEditor() {
+    const t = game.tape, e = t.edit, n = t.raw.length, p = game.player;
+    ctx.fillStyle = 'rgba(8,6,20,0.86)'; ctx.fillRect(0, 0, VW, VH);
+
+    ctx.textAlign = 'left'; ctx.textBaseline = 'alphabetic';
+    ctx.font = F.dot(30); ctx.fillStyle = PAL.text; ctx.fillText('MOTION EDITOR', 40, 56);
+    ctx.font = F.ui(13, 500); ctx.fillStyle = PAL.dim; ctx.fillText('Cut your recording like a clip. The game is paused.', 40, 78);
+
+    // Preview monitor: the edited movement, to scale, with a little you running along it.
+    const mx = 40, my = 94, mw = 600, mh = 286;
+    rr(mx, my, mw, mh, 14); ctx.fillStyle = 'rgba(18,15,42,0.96)'; ctx.fill();
+    ctx.strokeStyle = PAL.line; ctx.lineWidth = 1; ctx.stroke();
+    const b = t.bounds, pts = t.pts;
+    const sc = Math.min((mw - 110) / Math.max(b.maxX - b.minX, 2 * T), (mh - 110) / Math.max(b.maxY - b.minY, 2 * T), 1.5);
+    const ox = mx + mw / 2 - ((b.minX + b.maxX) / 2) * sc, oy = my + mh / 2 - ((b.minY + b.maxY) / 2) * sc;
+    ctx.save();
+    rr(mx, my, mw, mh, 14); ctx.clip();
+    ctx.strokeStyle = 'rgba(246,234,216,0.06)'; ctx.lineWidth = 1;
+    ctx.beginPath();
+    for (let gx = (ox - mx) % (T * sc); gx < mw; gx += T * sc) { ctx.moveTo(mx + gx, my); ctx.lineTo(mx + gx, my + mh); }
+    for (let gy = (oy - my) % (T * sc); gy < mh; gy += T * sc) { ctx.moveTo(mx, my + gy); ctx.lineTo(mx + mw, my + gy); }
+    ctx.stroke();
+    ctx.strokeStyle = PAL.fwd; ctx.lineWidth = 2.5; ctx.lineJoin = 'round'; ctx.lineCap = 'round';
+    ctx.beginPath();
+    for (let i = 0; i < pts.length; i++) { const qx = ox + pts[i][0] * sc, qy = oy + pts[i][1] * sc; if (i === 0) ctx.moveTo(qx, qy); else ctx.lineTo(qx, qy); }
+    ctx.stroke();
+    ctx.fillStyle = PAL.fwd;                                   // a dot per frame: wide gaps mean fast
+    for (let i = 1; i < pts.length; i++) { ctx.beginPath(); ctx.arc(ox + pts[i][0] * sc, oy + pts[i][1] * sc, 2.2, 0, Math.PI * 2); ctx.fill(); }
+    const w = p.w * sc, h = p.h * sc, endPt = pts[pts.length - 1];
+    ctx.strokeStyle = PAL.fwd; ctx.lineWidth = 1.5; ctx.setLineDash([4, 3]);
+    rr(ox + endPt[0] * sc - w / 2, oy + endPt[1] * sc - h / 2, w, h, 5 * sc); ctx.stroke();
+    ctx.setLineDash([]);
+    ctx.strokeStyle = PAL.text; ctx.lineWidth = 2;
+    ctx.beginPath(); ctx.arc(ox, oy, 7, 0, Math.PI * 2); ctx.stroke();
+    const loop = t.frames.length + 36;
+    const k = reduced ? 0 : Math.min(t.frames.length, Math.floor((clock * 60) % loop));
+    ctx.fillStyle = PAL.ink; rr(ox + pts[k][0] * sc - w / 2 - 1.5, oy + pts[k][1] * sc - h / 2 - 1.5, w + 3, h + 3, 6 * sc); ctx.fill();
+    ctx.fillStyle = PAL.player; rr(ox + pts[k][0] * sc - w / 2, oy + pts[k][1] * sc - h / 2, w, h, 5 * sc); ctx.fill();
+    ctx.restore();
+    ctx.font = F.ui(10, 700); ctx.fillStyle = PAL.dim; ctx.textAlign = 'left';
+    ctx.fillText('PREVIEW  ·  1 square = 1 tile', mx + 14, my + 20);
+    const ex = endPt[0] / T, ey = endPt[1] / T;
+    const says = 'E carries you ' + Math.abs(ex).toFixed(1) + (ex >= 0 ? ' right' : ' left') + ', ' + Math.abs(ey).toFixed(1) + (ey <= 0 ? ' up' : ' down') + ' in ' + t.seconds.toFixed(2) + ' s.   Q plays it backwards.';
+    ctx.font = F.ui(12, 600); ctx.fillStyle = PAL.text; ctx.fillText(says, mx + 14, my + mh - 12);
+
+    // Crop strip: one bar per recorded frame, tall = fast. Bright bars are kept.
+    const bx = 40, by = 404, bw = 600, bh = 44, step = bw / n;
+    ctx.font = F.ui(10, 700); ctx.fillStyle = PAL.dim; ctx.textAlign = 'left';
+    ctx.fillText('CROP  ·  frames ' + e.a + ' to ' + e.b + ' of ' + n, bx, by - 6);
+    rr(bx - 6, by, bw + 12, bh, 8); ctx.fillStyle = 'rgba(18,15,42,0.96)'; ctx.fill(); ctx.strokeStyle = PAL.line; ctx.lineWidth = 1; ctx.stroke();
+    let top = 1;
+    for (const f of t.raw) top = Math.max(top, Math.hypot(f.dx, f.dy));
+    for (let i = 0; i < n; i++) {
+      const v = Math.hypot(t.raw[i].dx, t.raw[i].dy), hh = 4 + (bh - 14) * (v / top);
+      ctx.fillStyle = i >= e.a && i < e.b ? PAL.flag : 'rgba(246,234,216,0.16)';
+      ctx.fillRect(bx + i * step + 0.5, by + bh - 5 - hh, Math.max(1, step - 1.5), hh);
+    }
+    ctx.fillStyle = PAL.text;
+    ctx.fillRect(bx + e.a * step - 1.5, by - 2, 3, bh + 4);
+    ctx.fillRect(bx + e.b * step - 1.5, by - 2, 3, bh + 4);
+
+    // What is switched on.
+    const cy = 466, cw = 192;
+    chip(40, cy, cw, 'CROP', e.a === 0 && e.b === n ? 'whole take' : (e.b - e.a) + ' of ' + n + ' frames', e.a !== 0 || e.b !== n);
+    chip(40 + (cw + 12), cy, cw, 'ROTATE', (e.rot * 90) + '°', e.rot !== 0);
+    chip(40 + (cw + 12) * 2, cy, cw, 'SPEED', '×' + e.speed, e.speed !== 1);
+
+    // Keys, top right.
+    const rows = [
+      [['1', '2'], 'crop the start'], [['3', '4'], 'crop the end'], [['R'], 'rotate 90°'],
+      [['W', 'S'], 'faster / slower'], [['X'], 'reset'], [['TAB'], 'back to the game'],
+    ];
+    const px = 664, py = 24, pw = 272, ph = 50 + rows.length * 31;
+    rr(px, py, pw, ph, 14); ctx.fillStyle = 'rgba(18,15,42,0.96)'; ctx.fill();
+    ctx.strokeStyle = PAL.line; ctx.lineWidth = 1; ctx.stroke();
+    ctx.font = F.ui(11, 700); ctx.fillStyle = PAL.dim; ctx.textAlign = 'left'; ctx.textBaseline = 'alphabetic';
+    ctx.fillText('EDITOR KEYS', px + 18, py + 28);
+    rows.forEach((row, i) => {
+      const ry = py + 56 + i * 31;
+      let x = px + 18;
+      for (const c of row[0]) { const cwid = capWidth(c); keycap(x + cwid / 2, ry, c, PAL.flag, false, 1); x += cwid + 4; }
+      ctx.font = F.ui(13, 500); ctx.fillStyle = PAL.text; ctx.textAlign = 'left'; ctx.textBaseline = 'middle';
+      ctx.fillText(row[1], px + 92, ry + 0.5);
+    });
+    ctx.textBaseline = 'alphabetic';
+    ctx.font = F.ui(12, 500); ctx.fillStyle = PAL.dim;
+    const tips = ['Rotate turns a fall into a dash.', 'Slow motion gives you longer to lean.', 'Crop makes a move shorter.', 'In the game, Q plays it backwards.'];
+    tips.forEach((tip, i) => ctx.fillText(tip, px + 18, py + ph + 28 + i * 20));
   }
 
   function clearTime() {
@@ -1052,12 +2691,18 @@ function startBrowser() {
   function render(alpha) {
     const p = game.player, cam = game.cam;
     const camX = lerp(cam.px, cam.x, alpha), camY = lerp(cam.py, cam.y, alpha);
+    Object.assign(PAL, PAL_BASE, icy() ? PAL_ICE : null);
     ctx.setTransform(viewScale, 0, 0, viewScale, 0, 0);
     drawSky(camX, camY);
     ctx.save();
-    ctx.translate(-camX, -camY);
+    const sh = reduced || fx.shake <= 0 ? 0 : fx.shake * 14;       // a thump when an icicle lands
+    ctx.translate(-camX + Math.sin(clock * 90) * sh, -camY + Math.cos(clock * 77) * sh);
     drawTiles(camX, camY);
+    drawSpikes(camX, camY);
+    if (game.scrub) { ctx.fillStyle = 'rgba(6,14,36,0.34)'; ctx.fillRect(camX - 20, camY - 20, VW + 40, VH + 40); }   // time is paused: the cave dims, the things stay bright
+    drawThings(alpha);
     drawFlag();
+    drawHazards();
     drawTrail();
     drawPreviews();
     drawGhosts();
@@ -1065,14 +2710,19 @@ function startBrowser() {
     const drawX = lerp(p.px, p.x, alpha), drawY = lerp(p.py, p.y, alpha);
     drawPlayer(drawX, drawY);
     ctx.restore();
+    if (icy()) drawSnow(camX, camY);
     pScreen = { x: drawX - camX, y: drawY - camY, w: p.w, h: p.h };
-    drawCorner();
-    drawTapeDeck();
-    drawHint();
-    drawLegend();
+    if (building) drawBuilder();
+    else {
+      drawCorner();
+      if (game.scrub) drawSlider(); else drawTapeDeck();
+      drawHint();
+      drawLegend();
+      if (editing && game.tape) drawEditor();
+    }
     if (!started) drawCard(C.TITLE, ['Record yourself. Play it back wrong.', 'R records your next 3 seconds.  E replays it.  Q plays it backwards.'], 'Click to start');
     else if (paused) drawCard('PAUSED', ['Click the game to carry on.'], null);
-    else if (game.won) drawCard('LEVEL CLEAR', [clearTime() + '   ·   ' + plural(game.stats.tapes, 'tape') + '   ·   ' + plural(game.stats.echoes, 'echo').replace('echos', 'echoes'), LEVELS[game.levelIndex + 1] ? 'ENTER for the next level   ·   T to play again' : 'T to play again'], null);
+    else if (game.won) drawCard('LEVEL CLEAR', [clearTime() + '   ·   ' + plural(game.stats.tapes, 'tape') + '   ·   ' + plural(game.stats.echoes, 'echo').replace('echos', 'echoes'), hasNext() ? 'ENTER for the next level   ·   T to play again' : testing ? 'L to keep building   ·   T to play again' : 'T to play again'], null);
   }
 
   let last = performance.now(), acc = 0;
@@ -1081,7 +2731,7 @@ function startBrowser() {
     let dt = (now - last) / 1000; last = now;
     if (!(dt > 0)) dt = 0; if (dt > 0.1) dt = 0.1;
     clock += dt;
-    if (started && !paused) {
+    if (started && !paused && !editing && !building) {
       acc += dt;
       while (acc >= C.DT) {
         stepGame(game, sampleInput());
@@ -1096,7 +2746,7 @@ function startBrowser() {
   requestAnimationFrame(frame);
 
   // Handle for the console and for tests.
-  window.OOS = Object.assign({ isStarted: () => started }, API);
+  window.OOS = Object.assign({ isStarted: () => started, isEditing: () => editing, isBuilding: () => building, isTesting: () => testing }, API);
   Object.defineProperty(window.OOS, 'game', { get: () => game });
 }
 
