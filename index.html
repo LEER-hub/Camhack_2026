@@ -2186,6 +2186,11 @@ function startBrowser() {
     const p = game.player, sc = game.scrub, picked = sc ? sc.o : null;
     // pools: water over the basin (frozen ones are ordinary ice tiles)
     for (const q of game.pools) {
+      if (q.wet && q.at <= POOL_SOLID) {                               // frozen: the ice goes all the way down over the spikes, as the water did
+        for (const [c, r] of q.cells) for (let r2 = r + 1; r2 < game.level.H && game.level.spikes[r2][c] && !q.cells.some((k) => k[0] === c && k[1] === r2); r2++) {
+          if (!sprite('ice', c * T, r2 * T, T + 0.5, T + 0.6)) { ctx.fillStyle = '#6fc3ec'; ctx.fillRect(c * T, r2 * T, T + 0.5, T + 0.6); }
+        }
+      }
       if (!q.wet || q.at <= POOL_SOLID) continue;
       const f = (q.at - POOL_SOLID) / (POOL_N - POOL_SOLID);          // 0 about to freeze ... 1 water
       for (const [c, r] of q.cells) {
