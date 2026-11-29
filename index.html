@@ -388,7 +388,8 @@ const LEVELS = [
     //     icicle back to the moment before the break (Q / E stop on that notch): the sheet mends, and set
     //     down that gently the icicle does not break it again. Hop over it and cross. Wound higher, or all
     //     the way back, it only falls and breaks the sheet again. (Melt it and the sheet never comes back.)
-    //  3. A pit of spikes with an ice block standing in it. Melt the block and the water fills the pit;
+    //  3. A pit of spikes with an ice block standing in it at the near edge (too far from the far icicle
+    //     to set it off from there). Melt the block and the water fills the pit;
     //     slide the pool back and it freezes over. Cross the slippery ice, let the far icicle land on it,
     //     and climb that to the flag.
     name: 'Thaw',
@@ -398,24 +399,24 @@ const LEVELS = [
     hud: { deckY: 3, hintY: 61, hintH: 28 },
     checkpoints: [[13, 12], [14, 12], [15, 12], [16, 12], [37, 12], [38, 12], [39, 12], [40, 12], [41, 12]],
     map: [
-      '#########################################################',
-      '#########################################################',
-      '#########################################################',
-      '#........i###.....i................##............i......#',
-      '#.........###......................##...................#',
-      '#..................................##...................#',
-      '#..................................##...................#',
-      '#.........###......................##...................#',
-      '#.........###......................##.................F.#',
-      '#.........###......................##.............#######',
-      '#.........###......................##.............#######',
-      '#.........###.....................................#######',
-      '#.P.......###.....................................#######',
-      '##################CCCCCCCCCCCCC###########uuuuuuuu#######',
-      '##################.............###########uuuBuuuu#######',
-      '##################^^^^^^^^^^^^^###########^^^B^^^^#######',
-      '#########################################################',
-      '#########################################################',
+      '###########################################################',
+      '###########################################################',
+      '###########################################################',
+      '#........i###.....i................##..............i......#',
+      '#.........###......................##.....................#',
+      '#..................................##.....................#',
+      '#..................................##.....................#',
+      '#.........###......................##.....................#',
+      '#.........###......................##...................F.#',
+      '#.........###......................##...............#######',
+      '#.........###......................##...............#######',
+      '#.........###.......................................#######',
+      '#.P.......###.......................................#######',
+      '##################CCCCCCCCCCCCC###########Buuuuuuuuu#######',
+      '##################.............###########Buuuuuuuuu#######',
+      '##################^^^^^^^^^^^^^###########B^^^^^^^^^#######',
+      '###########################################################',
+      '###########################################################',
     ],
     hint(g) {
       const T = CONFIG.TILE, p = g.player, L = g.level;
@@ -447,7 +448,7 @@ const LEVELS = [
         return hammer.tape ? 'From up there it only falls again. Find the moment before the break.' : 'Thin ice. Mind what hangs over it.';
       }
       const pool = g.pools[0];                                        // room 3
-      if (feet < 9 * T + 1 && col > 50) return 'Grab the flag.';
+      if (feet < 9 * T + 1 && col > 52) return 'Grab the flag.';
       if (step.state === 'gone') return gone;
       if (!pool.wet) return 'Spikes, and a block of ice standing in them. Meltwater has to go somewhere.';
       if (pool.at > POOL_SOLID) return 'Deep, cold water. It was not always water.';
@@ -456,24 +457,25 @@ const LEVELS = [
     },
   },
   {
-    // Ghost mode. R sends out a ghost of your past self: it cannot be hurt, and whatever it sets off
-    // is undone when you come back, but the falls it watched are kept as recordings.
-    // Route: R, walk the ghost through the spikes under the first icicle and on under the second, wait
-    // for each to land, R again. E plays the first fall for real: the icicle drops into the trench and
-    // its flat top is a stepping stone. Cross. M, W picks the second recording. E drops the second
-    // icicle, stand on it, Q plays its fall backwards and lifts you: hold D to step into the tunnel
-    // (or trim the recording in M so the lift stops level with it).
+    // Ghost mode. G sends out a ghost of your past self; while you are the ghost, R records what the ice
+    // does. Whatever the ghost set off is undone when you come back, but the recordings are kept.
+    // Route: G, R, walk the ghost up to the thin ice: the icicle falls and takes the whole sheet with it.
+    // G to come back: the sheet is whole again. M: slide the recording to one tick before "ice breaks"
+    // and press E to end it there. Now E plays that: the icicle comes down, stops just short, wobbles
+    // and settles on the sheet without breaking it. Hop over it and cross.
+    // Then G, R again: record the second icicle falling by the wall. Back, M, W picks that recording.
+    // E drops it, stand on it, Q plays it backwards and lifts you: hold D to step into the tunnel.
     name: 'Second Sight',
     theme: 'ice',
-    ghost: true,              // R is the ghost, M the recordings, E / Q play one. No slider, no tape of your own
+    ghost: true,              // G is the ghost, R records while you are it, M the recordings, E / Q play one. No slider, no tape of your own
     softRestart: true,
     hud: { deckY: 3, hintY: 61, hintH: 28 },
-    checkpoints: [[14, 12], [15, 12], [16, 12]],
+    checkpoints: [[19, 12], [20, 12]],
     map: [
       '################################',
       '################################',
       '################################',
-      '#.........i...........i###.....#',
+      '#.....i...............i###.....#',
       '#......................###.....#',
       '#..............................#',
       '#............................F.#',
@@ -483,33 +485,38 @@ const LEVELS = [
       '#......................#########',
       '#......................#########',
       '#.P....................#########',
-      '#######.......##################',
-      '#######^^^^^^^##################',
-      '################################',
+      '######CCCCCCCCCCCCC#############',
+      '######.............#############',
+      '######^^^^^^^^^^^^^#############',
       '################################',
       '################################',
     ],
     hint(g) {
-      const T = CONFIG.TILE, p = g.player;
+      const T = CONFIG.TILE, p = g.player, L = g.level;
       const feet = p.y + p.h, col = (p.x + p.w / 2) / T;
-      const [stone, lift] = g.icicles, c = g.clips[g.clip];
+      const [hammer, lift] = g.icicles, c = g.clips[g.clip];
       const on = (q) => p.grounded && Math.abs(feet - q.y) < 1 && p.x + p.w > q.x && p.x < q.x + q.w;
       const busy = (q) => q.state === 'fall' || q.state === 'shake' || q.state === 'play';
       const has = (i) => g.clips.some((k) => k.i === i);
       if (g.won) return '';
-      if (g.clipEdit) return 'W next recording  ·  A / D trim the end  ·  Q / E trim the start  ·  M done';
-      if (g.ghost) return busy(stone) || busy(lift) ? 'Watch it land. Only whole falls are kept.' : stone.state === 'rest' || lift.state === 'rest' ? 'Seen. R takes you back, and puts the ice back too.' : 'Nothing can hurt a ghost. Go and see what the ice does.';
-      if (!p.grounded) return '';
-      if (col < 7) {
-        if (stone.state === 'rest') return 'A stepping stone. Jump.';
-        if (busy(stone)) return 'Stand clear.';
-        if (!has(0)) return 'Too far to jump. Press R: your ghost can go where you cannot.';
-        return c.i === 0 ? 'Press E. It falls the way your ghost saw it fall.' : 'That is the other recording. M, then W.';
+      if (g.clipEdit) return c.breakAt >= 0 && c.at === c.breakAt - 1 ? 'One tick before the ice breaks. E ends the recording here.' : 'A / D slide through it  ·  Q starts it here  ·  E ends it here  ·  W next';
+      if (g.ghost) {
+        if (!g.ghost.rec) return 'You are the ghost. R starts recording.';
+        return busy(hammer) || busy(lift) ? 'Recording. Let it finish.' : 'Recording. Now make something happen. G goes back.';
       }
-      if (col < 14) return on(stone) ? 'Keep going.' : '';
+      if (!p.grounded) return '';
+      const sheet = !!L.ice[13][10];
+      if (col < 19 && feet > 12 * T) {
+        if (busy(hammer)) return 'Stand clear.';
+        if (!sheet) return 'The ice is gone, and nothing you have can mend it. T to go back.';
+        if (hammer.state === 'rest') return 'It set down gently. Hop over it.';
+        if (!has(0)) return 'Thin ice, and an icicle waiting over it. G: let your ghost find out what happens.';
+        if (c.i !== 0) return 'That is the other recording. M, then W.';
+        return c.breakAt >= 0 && c.b >= c.breakAt ? 'Played as it is, it breaks the ice again. M: end it just before the break.' : 'E plays the recording on the real icicle.';
+      }
       if (col < 23 && feet > 7 * T + 1) {
         if (busy(lift)) return on(lift) ? 'Hold D as you pass the tunnel.' : 'Stand clear.';
-        if (!has(1)) return lift.state === 'rest' ? 'It fell with nobody watching. T, and send your ghost further.' : 'No recording of this one. Your ghost has to watch it fall.';
+        if (!has(1)) return lift.state === 'rest' ? 'It fell with nobody recording. T, then send your ghost.' : 'The tunnel is too high. Record this icicle falling: G, then R.';
         if (c.i !== 1) return 'That is the other recording. M, then W.';
         if (lift.state === 'hang') return 'E drops it. Stand back.';
         return on(lift) ? 'Q plays its fall backwards. Hold D.' : 'Stand on it, then press Q.';
@@ -1263,16 +1270,21 @@ function stepScrub(g, inp) {
   if (moved) { sc.moved = true; g.events.push({ type: 'scrub', at: timeline(o).at, span: tl.span, dir: d }); }
 }
 /* ---- ghost mode (levels with  ghost: true) ----
-   R sends out a ghost of yourself from where you stand. You steer the ghost; your body waits.
-   The ghost cannot be hurt, walks through ice, cannot win and cannot last longer than GHOST_TICKS. What it sets
-   off really happens while it is out: walk it under an icicle and the icicle falls.
-   R again (or time running out) brings you back. Everything the ghost changed is undone: the
-   icicle hangs where it hung. But every fall the ghost watched all the way to the ground is
-   kept as a recording.
-   M opens the recordings: W picks one, A / D trim its end, Q / E trim its start.
-   Back in the present, E plays the picked recording on its icicle (it falls, without you under
-   it) and, once it is down, Q plays it backwards (it rises, carrying you). A move that ends in
-   mid air wobbles, then falls. On these levels F does nothing and you have no tape of your own. */
+   G sends out a ghost of yourself from where you stand. You steer the ghost; your body waits.
+   The ghost is as mortal as you are: spikes or a falling icicle end it. It also fades after
+   GHOST_TICKS. What it sets off really happens while it is out.
+   While you are the ghost, R starts and stops recording. A recording keeps the path of every
+   icicle that moved while it ran.
+   G again (or the ghost dying or fading) brings you back. Everything the ghost changed is
+   undone: the icicle hangs where it hung, broken ice is whole. The recordings are kept.
+   M opens the recordings. A / D slide through the picked one like a film (you see the icicle
+   where it was at that moment), Q makes that moment the start, E makes it the end, W picks the
+   next recording.
+   Back in the present, E plays the picked recording on its icicle (it moves the way it was
+   recorded, without you under it) and, once it is down, Q plays it backwards (it rises, carrying
+   you). A move that ends in mid air wobbles, then falls from there. Arriving fast on cracked
+   ice breaks it; set down gently it does not. On these levels F does nothing and you have no
+   tape of your own. */
 const GHOST_TICKS = 600;      // 10 seconds
 function toggleGhost(g) {
   const L = g.level, p = g.player;
@@ -1282,52 +1294,84 @@ function toggleGhost(g) {
   if (g.icicles.some((ic) => ic.state === 'fall' || ic.state === 'shake' || ic.state === 'play')) return deny('Wait for the ice to settle.');
   g.ghost = {
     left: GHOST_TICKS,
+    rec: null,                                                      // set while recording: { ys: per icicle, its y each tick; breaks: per icicle, the tick it broke ice }
     player: Object.assign({}, p),                                   // your body, waiting
-    tapes: g.icicles.map((ic) => ic.tape),
     icicles: g.icicles.map((ic) => Object.assign({}, ic, { tape: ic.tape && ic.tape.slice(), cum: ic.cum && ic.cum.slice(), smash: ic.smash.slice(), rec: null, recSmash: null, play: null })),
     grid: L.grid.map((row) => row.slice()), ice: L.ice.map((row) => row.slice()),
   };
   p.vx = 0; p.vy = 0;
   g.events.push({ type: 'ghostIn' });
 }
-function leaveGhost(g, why) {
-  const L = g.level, gh = g.ghost;
-  let seen = 0;
-  g.icicles.forEach((ic, i) => {                                    // falls the ghost saw land
-    if (!ic.tape || ic.tape === gh.tapes[i] || ic.state !== 'rest') return;
-    const clip = { i, frames: ic.tape.slice(), a: 0, b: ic.tape.length };
+// R while you are the ghost.
+function toggleRec(g) {
+  const gh = g.ghost;
+  if (gh.rec) { const n = finishRec(g); say(g, n ? 'Kept ' + n + (n > 1 ? ' recordings.' : ' recording.') : 'Nothing moved, so nothing was kept.'); return; }
+  gh.rec = { ys: g.icicles.map((ic) => [ic.y]), breaks: g.icicles.map(() => -1) };
+  g.events.push({ type: 'recStart' });
+}
+function recTick(g) {
+  const rec = g.ghost.rec;
+  g.icicles.forEach((ic, i) => {
+    rec.ys[i].push(ic.y);
+    if (rec.breaks[i] < 0 && ic.recSmash && ic.recSmash.length) rec.breaks[i] = rec.ys[i].length - 1;
+  });
+}
+// Turns what was recorded into one recording per icicle that moved. Returns how many.
+function finishRec(g) {
+  const rec = g.ghost.rec;
+  let kept = 0;
+  g.ghost.rec = null;
+  rec.ys.forEach((ys, i) => {
+    const all = [];
+    for (let k = 1; k < ys.length; k++) all.push(ys[k] - ys[k - 1]);
+    let f0 = 0, f1 = all.length - 1;
+    while (f0 <= f1 && Math.abs(all[f0]) < 1e-9) f0++;               // drop the waiting before and after
+    while (f1 >= f0 && Math.abs(all[f1]) < 1e-9) f1--;
+    if (f0 > f1) return;
+    const frames = all.slice(f0, f1 + 1);
+    const clip = { i, frames, y0: ys[f0], a: 0, b: frames.length, at: frames.length, breakAt: rec.breaks[i] >= 0 ? rec.breaks[i] - f0 : -1 };
     const k = g.clips.findIndex((c) => c.i === i);
     if (k >= 0) g.clips[k] = clip; else g.clips.push(clip);
-    seen++;
+    kept++;
   });
+  g.events.push({ type: 'recStop', why: 'manual' });
+  return kept;
+}
+function leaveGhost(g, why) {
+  const L = g.level, gh = g.ghost;
+  const kept = gh.rec ? finishRec(g) : 0;
   g.icicles = gh.icicles;                                           // the present is as you left it
   for (let r = 0; r < L.H; r++) { L.grid[r].set(gh.grid[r]); L.ice[r].set(gh.ice[r]); }
   g.player = gh.player; g.player.px = g.player.x; g.player.py = g.player.y;
   g.ghost = null;
   refresh(g);
   if (g.clip >= g.clips.length) g.clip = 0;
-  say(g, seen ? 'Recorded ' + seen + (seen > 1 ? ' falls' : ' fall') + '. E plays it. M to look.' : why || 'Nothing happened to record.');
-  g.events.push({ type: 'ghostOut', seen });
+  const tail = kept ? 'Kept ' + kept + (kept > 1 ? ' recordings.' : ' recording.') : g.clips.length ? '' : 'Nothing recorded: R records while you are the ghost.';
+  say(g, ((why ? why + ' ' : '') + (tail || (why ? '' : 'Back in the present. E plays it, M to look.'))).trim());
+  g.events.push({ type: 'ghostOut', seen: kept });
 }
-// How far the picked part of a recording moves its icicle (px), and how long it takes (ticks).
+// About a recording: how far its picked part moves the icicle (px), how long it is, and where the icicle is at the playhead.
 function clipInfo(c) {
-  let rise = 0;
+  let rise = 0, y = c.y0;
   for (let i = c.a; i < c.b; i++) rise += c.frames[i];
-  return { rise, ticks: c.b - c.a, total: c.frames.length };
+  for (let i = 0; i < c.at; i++) y += c.frames[i];
+  let end = c.y0;
+  for (const d of c.frames) end += d;
+  return { rise, ticks: c.b - c.a, total: c.frames.length, y, end };
 }
 // E / Q in the present: play the picked recording on its icicle, forwards or backwards.
 function playClip(g, kind) {
   const deny = (text) => { say(g, text); g.events.push({ type: 'deny' }); return false; };
   const c = g.clips[g.clip];
-  if (!c) return deny('No recording yet. R sends out your ghost.');
+  if (!c) return deny('No recording yet. G sends out your ghost, R records.');
   const ic = g.icicles[c.i], seg = c.frames.slice(c.a, c.b);
   if (ic.state === 'play' || ic.state === 'fall' || ic.state === 'shake') return deny('It is already moving.');
   if (kind === 'forward') {
-    if (ic.state !== 'hang') return deny('It has already fallen. Q plays the fall backwards.');
-    ic.play = { frames: seg, i: 0 };
+    if (ic.state !== 'hang') return deny('It has already fallen. Q plays the recording backwards.');
+    ic.play = { frames: seg, i: 0, last: 0 };
   } else {
-    if (ic.state !== 'rest') return deny('It is still hanging. E plays its fall.');
-    ic.play = { frames: seg.reverse().map((d) => -d), i: 0 };
+    if (ic.state !== 'rest') return deny('It is still hanging. E plays the recording.');
+    ic.play = { frames: seg.reverse().map((d) => -d), i: 0, last: 0 };
   }
   ic.state = 'play';
   g.stats.objects++;
@@ -1336,8 +1380,9 @@ function playClip(g, kind) {
 }
 // One tick of an icicle that a recording is moving.
 function stepPlayedIcicle(g, ic) {
-  const L = g.level, p = g.player;
-  const dy = ic.play.frames[ic.play.i++];
+  const T = CONFIG.TILE, L = g.level, p = g.player;
+  const dy = ic.play.frames[ic.play.i++], fast = Math.max(dy, ic.play.last) / CONFIG.DT;
+  ic.play.last = dy;
   const rides = p.x + EPS < ic.x + ic.w && p.x + p.w - EPS > ic.x && Math.abs(p.y + p.h - ic.y) < 0.5;
   const m = moveBody(L, ic, 0, dy, true);
   let jam = Math.abs(m.dy - dy) > 1e-6;                             // rock (or another icicle) in the way
@@ -1347,6 +1392,17 @@ function stepPlayedIcicle(g, ic) {
     if (p.y > want + 1e-6) { jam = true; ic.y = p.y + p.h; }        // rider squeezed against a ceiling
   }
   if (dy > 0 && touchesPlayer(g, ic)) g.hit = 'Icicle';
+  if (dy > 0) {                                                     // arriving fast on cracked ice breaks it, as the real fall did
+    const c = Math.floor((ic.x + ic.w / 2) / T), r = Math.round((ic.y + ic.h) / T);
+    if (r >= 0 && r < L.H && L.ice[r][c] === 2 && Math.abs(ic.y + ic.h - r * T) < 0.01 && fast > SMASH_SPEED) {
+      let c0 = c, c1 = c;
+      while (c0 > 0 && L.ice[r][c0 - 1] === 2) c0--;
+      while (c1 < L.W - 1 && L.ice[r][c1 + 1] === 2) c1++;
+      for (let cc = c0; cc <= c1; cc++) { L.grid[r][cc] = 0; L.ice[r][cc] = 0; g.events.push({ type: 'iceSmash', x: (cc + 0.5) * T, y: (r + 0.5) * T }); }
+      ic.play = null; ic.state = 'fall'; ic.vy = fast * 0.5; ic.rec = []; ic.recSmash = [];
+      return;
+    }
+  }
   if (jam || ic.play.i >= ic.play.frames.length) {
     ic.play = null; ic.vy = 0;
     if (Math.abs(ic.y - ic.home) < 0.5) { ic.y = ic.home; ic.state = 'hang'; ic.near = icicleNear(g, ic); }   // frozen back in place
@@ -1359,13 +1415,14 @@ function stepPlayedIcicle(g, ic) {
 function stepClips(g, inp) {
   if (inp.clips || inp.select || !g.clips.length) { g.clipEdit = false; g.events.push({ type: 'select', on: false }); return; }
   if (inp.jumpPressed) { g.clip = (g.clip + 1) % g.clips.length; g.events.push({ type: 'select', on: true }); }
-  const c = g.clips[g.clip], n = c.frames.length, was = c.a + ':' + c.b;
+  const c = g.clips[g.clip], n = c.frames.length, was = c.a + ':' + c.b + ':' + c.at;
   const dir = (inp.right ? 1 : 0) - (inp.left ? 1 : 0);
   g.clipHold = dir === 0 ? 0 : (g.clipHold || 0) + 1;
-  if (dir !== 0 && (g.clipHold === 1 || (g.clipHold > 14 && g.clipHold % 3 === 0))) c.b = clamp(c.b + dir, c.a + 2, n);   // A / D trim the end
-  if (inp.rev) c.a = Math.max(0, c.a - 2);                           // Q / E trim the start
-  if (inp.fwd) c.a = Math.min(c.b - 2, c.a + 2);
-  if (was !== c.a + ':' + c.b) g.events.push({ type: 'scrub', at: c.b - c.a, span: n, dir: 1 });
+  if (dir !== 0 && (g.clipHold === 1 || (g.clipHold > 14 && g.clipHold % 2 === 0))) c.at = clamp(c.at + dir, 0, n);   // A / D slide through it
+  if (inp.scrubTo != null) c.at = Math.round(clamp(inp.scrubTo, 0, 1) * n);
+  if (inp.rev) c.a = Math.min(c.at, c.b - 1);                        // Q: it starts here
+  if (inp.fwd) c.b = Math.max(c.at, c.a + 1);                        // E: it ends here
+  if (was !== c.a + ':' + c.b + ':' + c.at) g.events.push({ type: 'scrub', at: c.at, span: n, dir: 1 });
 }
 // Deep water: are you in it?
 function inWater(g) {
@@ -1594,12 +1651,14 @@ function stepGame(g, inp) {
 
   g.hit = '';
   if (g.won) { /* nothing to press */ }
-  else if (g.level.def.ghost) {                // ghost levels: R is the ghost, M the recordings, E / Q play one
-    if (inp.rec) toggleGhost(g);
-    else if (!g.ghost && inp.clips) {
-      if (g.clips.length) { g.clipEdit = true; g.events.push({ type: 'select', on: true }); return; }
-      say(g, 'No recording yet. R sends out your ghost.'); g.events.push({ type: 'deny' });
-    } else if (!g.ghost && (inp.fwd || inp.rev)) playClip(g, inp.rev ? 'reverse' : 'forward');
+  else if (g.level.def.ghost) {                // ghost levels: G is the ghost, R records while you are it, M the recordings, E / Q play one
+    if (inp.ghost) toggleGhost(g);
+    else if (g.ghost) { if (inp.rec) toggleRec(g); }
+    else if (inp.rec) { say(g, 'Only your ghost can record. G sends it out.'); g.events.push({ type: 'deny' }); }
+    else if (inp.clips) {
+      if (g.clips.length) { g.clipEdit = true; g.clips[g.clip].at = g.clips[g.clip].b; g.events.push({ type: 'select', on: true }); return; }
+      say(g, 'No recording yet. G sends out your ghost, R records.'); g.events.push({ type: 'deny' });
+    } else if (inp.fwd || inp.rev) playClip(g, inp.rev ? 'reverse' : 'forward');
   } else {
     if (inp.pick || inp.select) { pickObj(g, inp); if (g.scrub) return; }
     if (inp.rec) toggleRecording(g);
@@ -1610,12 +1669,14 @@ function stepGame(g, inp) {
   }
   g.player.px = g.player.x; g.player.py = g.player.y;
   stepIcicles(g);
-  if (g.ghost) { const boxes = g.level.boxes; g.level.boxes = []; stepPlayer(g, inp); g.level.boxes = boxes; }   // a ghost walks through ice (it would otherwise be buried by what it sets off)
-  else stepPlayer(g, g.won ? NO_INPUT : inp);
+  if (g.ghost && g.ghost.rec) recTick(g);
+  stepPlayer(g, g.won ? NO_INPUT : inp);
 
-  if (g.ghost) {                               // a ghost cannot be hurt and cannot win; it just runs out of time
+  if (g.ghost) {                               // a ghost can die and can fade, and cannot win
+    const hurt = g.hit || (touchingSpikes(g) ? 'Spikes' : '');
     g.hit = '';
-    if (--g.ghost.left <= 0) leaveGhost(g, 'The ghost faded before anything landed.');
+    if (hurt) { g.events.push({ type: 'ghostDie', x: g.player.x + g.player.w / 2, y: g.player.y + g.player.h, by: hurt }); leaveGhost(g, hurt + ' got your ghost.'); }
+    else if (--g.ghost.left <= 0) leaveGhost(g, 'The ghost faded.');
     const cam = g.cam;
     cam.px = cam.x; cam.py = cam.y;
     aimCamera(g);
@@ -1792,7 +1853,7 @@ function startBrowser() {
   const KEYS = {
     KeyA: 'left', ArrowLeft: 'left', KeyD: 'right', ArrowRight: 'right',
     Space: 'jump', KeyW: 'jump', ArrowUp: 'jump',
-    KeyR: 'rec', KeyE: 'fwd', KeyQ: 'rev', KeyT: 'restart', KeyM: 'mute', Enter: 'next', KeyL: 'build', KeyF: 'select',
+    KeyR: 'rec', KeyE: 'fwd', KeyQ: 'rev', KeyT: 'restart', KeyM: 'mute', Enter: 'next', KeyL: 'build', KeyF: 'select', KeyG: 'ghost',
   };
   const down = new Set(), pressed = new Set();
   let picked = null;        // where the last click landed, in level pixels (picks a thing to bend the time of)
@@ -1811,7 +1872,7 @@ function startBrowser() {
       left: held('left'), right: held('right'), jump: held('jump'),
       jumpPressed: pressed.has('jump'), rec: pressed.has('rec'),
       fwd: pressed.has('fwd'), rev: pressed.has('rev'), restart: pressed.has('restart'),
-      select: pressed.has('select'), pick: picked, clips: pressed.has('clips'),
+      select: pressed.has('select'), pick: picked, clips: pressed.has('clips'), ghost: pressed.has('ghost'),
     };
     if (scrubTo != null) inp.scrubTo = scrubTo;
     picked = null;
@@ -2161,6 +2222,7 @@ function startBrowser() {
         case 'grown': Sfx.play('grown'); sparkle(e.x, e.y + 20, 12, 14); snowPuff(e.x, e.y, 5); break;
         case 'ghostIn': Sfx.play('thaw'); break;
         case 'ghostOut': Sfx.play(e.seen ? 'grown' : 'freeze'); break;
+        case 'ghostDie': Sfx.play('die'); dust(e.x, e.y, 10); break;
       }
     }
   }
@@ -2602,15 +2664,17 @@ function startBrowser() {
       label = 'TAPE'; col = PAL.text; sub = game.tape.seconds.toFixed(1) + ' s saved' + (isEdited(game.tape) ? '  ·  edited' : '');
     }
     if (game.level.def.noTape) { label = 'FROZEN'; col = PAL.ice; sub = 'F bends time'; }
+    const gRec = !!(game.ghost && game.ghost.rec);
     if (game.level.def.ghost) {
       const c = game.clips[game.clip];
-      if (game.ghost) { label = 'GHOST'; col = '#b79cff'; sub = (game.ghost.left * C.DT).toFixed(1) + ' s left'; }
-      else if (c) { const info = clipInfo(c); label = (game.clipEdit ? 'EDIT ' : 'REC ') + (game.clip + 1) + ' of ' + game.clips.length; col = '#b79cff'; sub = 'moves ' + (info.rise / T).toFixed(1) + ' tiles'; }
-      else { label = 'NOTHING YET'; col = PAL.dim; sub = 'R sends your ghost'; }
+      if (gRec) { label = 'REC'; col = PAL.rec; sub = ((game.ghost.rec.ys[0].length - 1) * C.DT).toFixed(1) + ' s  ·  ghost ' + (game.ghost.left * C.DT).toFixed(0) + ' s'; }
+      else if (game.ghost) { label = 'GHOST'; col = '#b79cff'; sub = (game.ghost.left * C.DT).toFixed(1) + ' s left  ·  R records'; }
+      else if (c) { const info = clipInfo(c); label = (game.clipEdit ? 'EDIT ' : 'TAPE ') + (game.clip + 1) + ' of ' + game.clips.length; col = '#b79cff'; sub = game.clipEdit ? 'tick ' + c.at + ' of ' + info.total : 'moves ' + (info.rise / T).toFixed(1) + ' tiles'; }
+      else { label = 'NOTHING YET'; col = PAL.dim; sub = 'G ghost, then R'; }
     }
     ctx.textAlign = 'left'; ctx.textBaseline = 'alphabetic';
     let lx = x + 16;
-    if (game.rec) {
+    if (game.rec || gRec) {
       if (reduced || (clock * 2.4) % 1 < 0.62) { ctx.fillStyle = PAL.rec; ctx.beginPath(); ctx.arc(lx + 5, y + 20, 5, 0, Math.PI * 2); ctx.fill(); }
       lx += 16;
     }
@@ -2632,14 +2696,18 @@ function startBrowser() {
         ctx.fillStyle = col; ctx.fillRect(hx - 1.5, by - 4, 3, bh + 8);
       }
     }
-    if (game.level.def.ghost) {                    // the bar shows the ghost's time, or the picked recording and its trim
+    if (game.level.def.ghost) {                    // the bar shows the ghost's time, or the picked recording as a timeline
       const c = game.clips[game.clip];
-      if (game.ghost) { rr(bx, by, Math.max(bh, bw * game.ghost.left / GHOST_TICKS), bh, 5); ctx.fillStyle = '#b79cff'; ctx.fill(); }
+      if (game.ghost) { rr(bx, by, Math.max(bh, bw * game.ghost.left / GHOST_TICKS), bh, 5); ctx.fillStyle = gRec ? PAL.rec : '#b79cff'; ctx.fill(); }
       else if (c) {
-        const n = c.frames.length;
-        rr(bx, by, bw, bh, 5); ctx.fillStyle = 'rgba(183,156,255,0.25)'; ctx.fill();
-        rr(bx + bw * c.a / n, by, Math.max(4, bw * (c.b - c.a) / n), bh, 5); ctx.fillStyle = '#b79cff'; ctx.fill();
-        if (game.clipEdit) { ctx.fillStyle = '#fff'; ctx.fillRect(bx + bw * c.a / n - 1.5, by - 4, 3, bh + 8); ctx.fillRect(bx + bw * c.b / n - 1.5, by - 4, 3, bh + 8); }
+        const n = c.frames.length, X = (k) => bx + bw * k / n;
+        rr(bx, by, bw, bh, 5); ctx.fillStyle = 'rgba(183,156,255,0.22)'; ctx.fill();
+        rr(X(c.a), by, Math.max(4, X(c.b) - X(c.a)), bh, 5); ctx.fillStyle = '#b79cff'; ctx.fill();
+        if (c.breakAt >= 0) {                      // where the ice broke
+          ctx.fillStyle = PAL.rec; ctx.fillRect(X(c.breakAt) - 1, by - 5, 2, bh + 10);
+          ctx.font = F.ui(9, 600); ctx.textAlign = 'center'; ctx.fillText('ice breaks', clamp(X(c.breakAt), bx + 22, bx + bw - 22), by + bh + 15);
+        }
+        if (game.clipEdit) { ctx.beginPath(); ctx.arc(X(c.at), by + bh / 2, 7, 0, Math.PI * 2); ctx.fillStyle = '#fff'; ctx.fill(); ctx.strokeStyle = '#6a4fd0'; ctx.lineWidth = 2.5; ctx.stroke(); }
       }
     } else drawGlyph(x + W - 50, y + 8, 40, col);
     ctx.globalAlpha = 1;
@@ -2695,12 +2763,15 @@ function startBrowser() {
     if (game.objs.length || game.level.def.noTape) items.splice(5, 0, { caps: ['F'], text: 'bend time', color: PAL.ice, alpha: 1 });
     if (game.level.def.noTape) items.splice(2, 3);                    // no tape of your own in here
     if (game.level.def.ghost) {
+      const gh = game.ghost, any = game.clips.length && !gh ? 1 : 0.4;
       items.length = 0;
-      if (game.clipEdit) items.push({ caps: ['W'], text: 'next recording', color: PAL.text, alpha: 0.9 }, { caps: ['A', 'D'], text: 'trim end', color: PAL.text, alpha: 0.9 }, { caps: ['Q', 'E'], text: 'trim start', color: PAL.text, alpha: 0.9 }, { caps: ['M'], text: 'done', color: '#b79cff', alpha: 1, filled: true });
+      if (game.clipEdit) items.push({ caps: ['A', 'D'], text: 'slide through it', color: '#b79cff', alpha: 1 }, { caps: ['Q'], text: 'start here', color: PAL.text, alpha: 0.9 }, { caps: ['E'], text: 'end here', color: PAL.text, alpha: 0.9 },
+                                    { caps: ['W'], text: 'next', color: PAL.text, alpha: 0.9 }, { caps: ['M'], text: 'done', color: '#b79cff', alpha: 1, filled: true });
       else items.push({ caps: ['A', 'D'], text: 'move', color: PAL.text, alpha: 0.9 }, { caps: ['SPACE'], text: 'jump', color: PAL.text, alpha: 0.9 },
-                      { caps: ['R'], text: game.ghost ? 'back to now' : 'ghost', color: '#b79cff', alpha: 1, filled: !!game.ghost },
-                      { caps: ['M'], text: 'recordings', color: '#b79cff', alpha: game.clips.length && !game.ghost ? 1 : 0.4 },
-                      { caps: ['E'], text: 'play it', color: PAL.fwd, alpha: game.clips.length && !game.ghost ? 1 : 0.4 }, { caps: ['Q'], text: 'backwards', color: PAL.rev, alpha: game.clips.length && !game.ghost ? 1 : 0.4 },
+                      { caps: ['G'], text: gh ? 'back to now' : 'ghost', color: '#b79cff', alpha: 1, filled: !!gh },
+                      { caps: ['R'], text: gh && gh.rec ? 'stop' : 'record', color: PAL.rec, alpha: gh ? 1 : 0.4, filled: !!(gh && gh.rec) },
+                      { caps: ['M'], text: 'recordings', color: '#b79cff', alpha: any },
+                      { caps: ['E'], text: 'play it', color: PAL.fwd, alpha: any }, { caps: ['Q'], text: 'backwards', color: PAL.rev, alpha: any },
                       { caps: ['T'], text: 'restart', color: PAL.text, alpha: 0.9 });
     }
     if (game.scrub) {
@@ -2922,18 +2993,49 @@ function startBrowser() {
     }
     drawPlayer(drawX, drawY);
     ctx.globalAlpha = 1;
-    if (game.level.def.ghost) {                    // number the icicles that have a recording; ring the picked one
-      game.clips.forEach((c, k) => {
-        const ic = game.icicles[c.i], picked = k === game.clip;
+    if (game.level.def.ghost) {
+      const outline = (ic, y, alpha) => { ctx.globalAlpha = alpha; ctx.setLineDash([4, 4]); ctx.lineWidth = 1.5; rr(ic.x + 1, y + 1, ic.w - 2, ic.H - 2, 4); ctx.stroke(); ctx.setLineDash([]); ctx.globalAlpha = 1; };
+      if (game.ghost && game.ghost.rec) {            // while recording: the path each icicle has taken so far, in red
+        ctx.strokeStyle = PAL.rec;
+        game.icicles.forEach((ic, i) => {
+          const ys = game.ghost.rec.ys[i];
+          if (Math.abs(ic.y - ys[0]) < 0.5) return;
+          outline(ic, ys[0], 0.8);
+          ctx.globalAlpha = 0.8; ctx.lineWidth = 2; ctx.setLineDash([5, 4]); ctx.beginPath(); ctx.moveTo(ic.x + ic.w / 2, ys[0] + ic.H); ctx.lineTo(ic.x + ic.w / 2, ic.y); ctx.stroke(); ctx.setLineDash([]); ctx.globalAlpha = 1;
+        });
+      }
+      game.clips.forEach((c, k) => {                 // the memories: each recording's path, numbered; the picked one is brighter
+        const ic = game.icicles[c.i], picked = k === game.clip, info = clipInfo(c), cx = ic.x + ic.w / 2;
+        if (game.ghost) return;
+        ctx.strokeStyle = '#b79cff';
+        outline(ic, c.y0, picked ? 0.7 : 0.3); outline(ic, info.end, picked ? 0.7 : 0.3);
+        ctx.globalAlpha = picked ? 0.6 : 0.25; ctx.lineWidth = 1.5; ctx.setLineDash([3, 5]);
+        ctx.beginPath(); ctx.moveTo(cx, c.y0 + ic.H); ctx.lineTo(cx, info.end); ctx.stroke(); ctx.setLineDash([]);
+        if (picked) {                                // the part that will be played, as a solid line down the side
+          let ya = c.y0, yb = c.y0;
+          for (let i = 0; i < c.b; i++) { if (i < c.a) ya += c.frames[i]; yb += c.frames[i]; }
+          ctx.globalAlpha = 0.9; ctx.lineWidth = 3; ctx.beginPath(); ctx.moveTo(ic.x - 5, ya + ic.H); ctx.lineTo(ic.x - 5, yb + ic.H); ctx.stroke();
+        }
+        ctx.globalAlpha = 1;
+        if (picked && game.clipEdit) {               // the playhead: the icicle as it was at that moment
+          ctx.globalAlpha = 0.75; sprite('icicle', ic.x, info.y, ic.w, ic.H); ctx.globalAlpha = 1;
+          brackets(ic.x, info.y, ic.w, ic.H);
+        }
         ctx.font = F.ui(11, 700); ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
         ctx.fillStyle = picked ? '#b79cff' : 'rgba(183,156,255,0.45)';
-        ctx.beginPath(); ctx.arc(ic.x + ic.w + 12, ic.y + 10, 8, 0, Math.PI * 2); ctx.fill();
-        ctx.fillStyle = '#0a1230'; ctx.fillText(String(k + 1), ic.x + ic.w + 12, ic.y + 10.5);
-        if (picked && game.clipEdit) brackets(ic.x, ic.y, ic.w, ic.h);
+        ctx.beginPath(); ctx.arc(ic.x + ic.w + 12, c.y0 + 10, 8, 0, Math.PI * 2); ctx.fill();
+        ctx.fillStyle = '#0a1230'; ctx.fillText(String(k + 1), ic.x + ic.w + 12, c.y0 + 10.5);
       });
     }
     ctx.restore();
     if (game.ghost) { ctx.fillStyle = 'rgba(120,90,255,0.12)'; ctx.fillRect(0, 0, VW, VH); }
+    if (game.ghost && game.ghost.rec) {            // recording: a red frame and a REC tag
+      ctx.strokeStyle = PAL.rec; ctx.lineWidth = 4; ctx.globalAlpha = reduced ? 0.9 : 0.65 + Math.sin(clock * 5) * 0.25;
+      ctx.strokeRect(5, 5, VW - 10, VH - 10); ctx.globalAlpha = 1;
+      rr(16, 50, 78, 26, 13); ctx.fillStyle = 'rgba(16,12,36,0.84)'; ctx.fill();
+      if (reduced || (clock * 2.4) % 1 < 0.62) { ctx.fillStyle = PAL.rec; ctx.beginPath(); ctx.arc(32, 63, 5, 0, Math.PI * 2); ctx.fill(); }
+      ctx.fillStyle = PAL.rec; ctx.font = F.ui(13, 700); ctx.textAlign = 'left'; ctx.textBaseline = 'middle'; ctx.fillText('REC', 44, 63.5);
+    }
     if (icy()) drawSnow(camX, camY);
     pScreen = { x: drawX - camX, y: drawY - camY, w: p.w, h: p.h };
     if (building) drawBuilder();
